@@ -1,84 +1,153 @@
-"""Telemetry visualisations backed by persisted records."""
+"""Visualize observed transfers, sessions, and messages."""
 
-from __future__ import annotations
+from datetime import datetime
 
-from typing import Any
-
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
-from zeroconnect.analytics import insights
+from .common import (
+    empty_state, fmt_bytes, fmt_speed, fmt_time, id_labels, metrics, page_header,
+    panel_header, record_status, table, text, title_case,
+)
 
-from .common import as_rows, call, empty_state, fmt_bytes, page_header, section_header
+
+_PERIODS = {"7 days": 7, "30 days": 30, "90 days": 90, "All time": None}
+_COLORS = ["#79ddf7", "#a8b9ff", "#75d5a7", "#efc57c", "#ff929f", "#9aaec2"]
+_OUTCOMES = {"Completed": "#75d5a7", "Failed": "#ff929f", "Rejected": "#efc57c"}
 
 
-def _chart_layout(figure: Any) -> Any:
+def render(runtime) -> None:
+    page_header("Analytics", "Review the performance and outcomes recorded by this device. Daily charts use UTC.")
+    period = st.segmented_control("Date range", tuple(_PERIODS), default="30 days", key="zc-analytics-period")
+    data = runtime.analytics_snapshot(_PERIODS[period or "30 days"])
+    summary = data["summary"]
+    success = summary["successful_transfers"]
+    failures = summary["failed_transfers"]
+    rejected = summary["rejected_transfers"]
+    finished = success + failures
+    metrics([
+        ("File traffic", fmt_bytes(summary["bytes_transferred"]), f"{summary['total_transfers']} transfers recorded"),
+        ("Success rate", f"{success / finished:.0%}" if finished else "—", f"{success} verified · {failures} failed"),
+        ("Average throughput", fmt_speed(summary["average_bps"]), "Verified transfers"),
+        ("Sessions", summary["total_sessions"], f"{summary['total_messages']} messages"),
+    ])
+    if not (summary["total_transfers"] or summary["total_sessions"] or summary["total_messages"]):
+        empty_state("No telemetry in this range", "Connect to another device or send a file to populate these charts.")
+        return
+
+    left, right = st.columns([1.6, 1], vertical_alignment="top")
+    with left:
+        with st.container(border=True):
+            panel_header("Transfer volume by day", "Actual bytes transferred")
+            _transfer_volume(data["transfer_days"])
+    with right:
+        with st.container(border=True):
+            panel_header("Transfer outcomes")
+            _outcomes(success, failures, rejected)
+
+    a, b = st.columns(2, vertical_alignment="top")
+    with a:
+        with st.container(border=True):
+            panel_header("Throughput by day", "Mean across verified transfers")
+            _throughput(data["transfer_days"])
+        with st.container(border=True):
+            panel_header("Connection activity")
+            _count_chart(data["connection_days"], "state", "Sessions", "No sessions in this range.")
+    with b:
+        with st.container(border=True):
+            panel_header("Verified file sizes")
+            if data["transfer_sizes"]:
+                chart = px.bar(data["transfer_sizes"], x="bucket", y="count", labels={
+                    "bucket": "File size", "count": "Files",
+                }, color_discrete_sequence=_COLORS)
+                _show(chart, "Verified file size distribution")
+            else:
+                st.caption("No verified files in this range.")
+        with st.container(border=True):
+            panel_header("Message activity")
+            _count_chart(data["message_days"], "direction", "Messages", "No messages in this range.")
+    if data["recent_sessions"]:
+        _sessions(data["recent_sessions"], id_labels(runtime.list_peers()))
+
+
+def _show(figure: go.Figure, description: str) -> None:
     figure.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font={"family": "Inter, sans-serif", "color": "#9BAEC2", "size": 12},
-        margin={"l": 12, "r": 12, "t": 44, "b": 12},
-        legend={"orientation": "h", "y": 1.08, "x": 0},
-        hoverlabel={"bgcolor": "#142235", "font": {"color": "#F4F8FC"}},
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#b6c5d5", "size": 11}, height=225,
+        margin={"l": 5, "r": 5, "b": 10, "t": 12},
+        legend={"orientation": "h", "font": {"size": 10}, "title_text": ""},
+        xaxis={"gridcolor": "#273746"}, yaxis={"gridcolor": "#273746", "rangemode": "tozero"},
     )
-    figure.update_xaxes(showgrid=False, zeroline=False, linecolor="#23354B")
-    figure.update_yaxes(showgrid=True, gridcolor="rgba(155,174,194,.12)", zeroline=False)
-    return figure
+    st.plotly_chart(figure, theme=None, width="stretch", config={"displayModeBar": False}, alt=description)
 
 
-def render(runtime: Any) -> None:
-    page_header("Insights", "Analytics", "Transparent performance views calculated from recorded sessions and verified transfers.", "chart")
-    transfers = as_rows(call(runtime, ("list_transfers", "get_transfers"), limit=500, default=[]))
-    sessions = as_rows(call(runtime, ("list_sessions", "get_sessions"), limit=500, default=[]))
-    if not transfers and not sessions:
-        empty_state("Analytics will appear here", "Complete a connection or file transfer to start collecting operational telemetry.")
+def _transfer_volume(rows: list[dict]) -> None:
+    if not rows:
+        st.caption("No transfers in this range.")
         return
-    try:
-        import pandas as pd
-        import plotly.express as px
-    except ImportError:
-        st.error("Install Pandas and Plotly to view analytics.")
+    frame = pd.DataFrame(rows)
+    frame["Status"] = frame["status"].map(title_case)
+    frame["MiB"] = frame["bytes"].fillna(0) / 1024 ** 2
+    figure = px.bar(frame, x="day", y="MiB", color="Status", labels={"day": "Date (UTC)"},
+                    color_discrete_map=_OUTCOMES, color_discrete_sequence=_COLORS)
+    _show(figure, "File transfer volume by date and outcome")
+
+
+def _outcomes(success: int, failed: int, rejected: int) -> None:
+    counts = {"Completed": success, "Failed": failed, "Rejected": rejected}
+    observed = {status: count for status, count in counts.items() if count}
+    if not observed:
+        st.caption("No completed, failed, or declined transfers in this range.")
         return
+    figure = go.Figure(go.Pie(labels=list(observed), values=list(observed.values()), hole=.66,
+                              textinfo="none", marker={"colors": [_OUTCOMES[name] for name in observed]}))
+    figure.update_layout(annotations=[{"text": str(sum(observed.values())), "showarrow": False, "font": {"size": 22}}])
+    _show(figure, "Completed, failed, and declined transfer counts")
+    if failed:
+        st.caption(f"{failed} failed. Review Diagnostics and individual transfer details for errors.")
 
-    completed = [row for row in transfers if str(row.get("status", "")).lower() == "completed"]
-    failed = [row for row in transfers if str(row.get("status", "")).lower() in {"failed", "error"}]
-    speeds = [float(row.get("avg_bps", row.get("throughput_bps", 0)) or 0) for row in completed if row.get("avg_bps", row.get("throughput_bps"))]
-    total_bytes = sum(int(row.get("size", 0) or 0) for row in transfers)
-    summary = st.columns(4)
-    summary[0].metric("Recorded transfers", len(transfers))
-    summary[1].metric("Success rate", f"{(len(completed) / len(transfers) * 100):.0f}%" if transfers else "—")
-    summary[2].metric("Average throughput", f"{fmt_bytes(sum(speeds) / len(speeds))}/s" if speeds else "—")
-    summary[3].metric("Data moved", fmt_bytes(total_bytes))
 
-    frame = pd.DataFrame(transfers)
-    if not frame.empty:
-        if "created_at" in frame:
-            frame["timestamp"] = pd.to_datetime(frame["created_at"], errors="coerce")
-        elif "started_at" in frame:
-            frame["timestamp"] = pd.to_datetime(frame["started_at"], errors="coerce")
-        left, right = st.columns(2, gap="large")
-        with left:
-            section_header("Transfer outcomes", "Successful and failed records")
-            counts = frame["status"].value_counts().rename_axis("status").reset_index(name="count") if "status" in frame else pd.DataFrame()
-            if not counts.empty:
-                figure = px.bar(counts, x="status", y="count", color="status", color_discrete_sequence=["#63D39B", "#E7B66A", "#F0808C", "#66C7F2"], title=None)
-                st.plotly_chart(_chart_layout(figure), use_container_width=True, config={"displayModeBar": False})
-        with right:
-            section_header("File sizes", "Recorded payload volume by transfer")
-            if "size" in frame:
-                figure = px.scatter(frame, x="timestamp" if "timestamp" in frame else frame.index, y="size", color="status" if "status" in frame else None, hover_name="filename" if "filename" in frame else None, color_discrete_sequence=["#66C7F2", "#63D39B", "#F0808C"], title=None)
-                figure.update_yaxes(tickformat="~s")
-                st.plotly_chart(_chart_layout(figure), use_container_width=True, config={"displayModeBar": False})
+def _throughput(rows: list[dict]) -> None:
+    completed = [item for item in rows if item["status"] == "completed" and item["average_bps"] is not None]
+    if not completed:
+        st.caption("No recorded throughput in this range.")
+        return
+    points = [{"Date (UTC)": item["day"], "MiB/s": item["average_bps"] / 1024 ** 2} for item in completed]
+    figure = px.line(points, x="Date (UTC)", y="MiB/s", markers=True, color_discrete_sequence=_COLORS)
+    _show(figure, "Average verified transfer throughput by date")
 
-    section_header("Operational readout", "Rule-based observations from local records")
+
+def _count_chart(rows: list[dict], series: str, label: str, empty: str) -> None:
+    if not rows:
+        st.caption(empty)
+        return
+    frame = pd.DataFrame(rows)
+    frame[series] = frame[series].map(title_case)
+    figure = px.bar(frame, x="day", y="count", color=series, color_discrete_sequence=_COLORS,
+                    labels={"day": "Date (UTC)", "count": label})
+    _show(figure, f"{label} by date")
+
+
+def _sessions(rows: list[dict], labels: dict[str, str]) -> None:
+    with st.container(border=True):
+        panel_header("Recent sessions", "Latest 12 in this date range")
+        table(("Peer", "Opened", "Setup", "Connected for", "State"), [
+            (text(labels.get(row.get("peer_id"), row.get("peer_id"))),
+             text(fmt_time(row.get("started_at"), compact=True)),
+             text(_duration(row.get("started_at"), row.get("connected_at"))),
+             text(_duration(row.get("connected_at"), row.get("ended_at"))),
+             record_status(row.get("state", "")))
+            for row in rows[:12]
+        ])
+
+
+def _duration(start: str | None, end: str | None) -> str:
+    if not start or not end:
+        return "—"
     try:
-        readout = insights(runtime.db)
-    except Exception:
-        readout = []
-    if readout:
-        for message in readout:
-            st.markdown(f'<div class="zc-row"><div class="zc-row-title">{message}</div></div>', unsafe_allow_html=True)
-    else:
-        empty_state("No additional observations", "More history will make performance patterns easier to interpret.")
-    if sessions:
-        st.caption(f"{len(sessions)} session record(s) available for connection analysis.")
+        seconds = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+    except ValueError:
+        return "—"
+    return f"{seconds / 60:.1f} min" if seconds >= 60 else f"{max(seconds, 0):.1f} s"

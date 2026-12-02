@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import socket
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Mapping
 
@@ -51,6 +52,8 @@ class AppConfig:
     protocol_version: int = 1
     log_level: str = "INFO"
     identity_passphrase: str | None = None
+    notify_transfers: bool = True
+    show_activity_on_overview: bool = True
     metadata: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -62,6 +65,40 @@ class AppConfig:
         if key == "port":
             key = "tcp_port"
         return getattr(self, key, default)
+
+RESTART_SETTINGS = frozenset({"display_name", "host", "tcp_port", "discovery_port", "discovery_enabled", "log_level"})
+LIVE_SETTINGS = frozenset({"download_dir", "max_file_size_mb", "notify_transfers", "show_activity_on_overview"})
+
+
+def validate_settings(config: AppConfig, values: Mapping[str, object]) -> AppConfig:
+    changes = dict(values)
+    if "port" in changes and "tcp_port" not in changes:
+        changes["tcp_port"] = changes.pop("port")
+    if changes.keys() - RESTART_SETTINGS - LIVE_SETTINGS:
+        raise ValueError("Unknown setting")
+    candidate = replace(config, **changes)
+    if not isinstance(candidate.display_name, str) or not candidate.display_name.strip() or len(candidate.display_name.strip()) > 80 or any(not ch.isprintable() for ch in candidate.display_name):
+        raise ValueError("Device name must contain 1 to 80 printable characters.")
+    candidate.display_name = candidate.display_name.strip()
+    try:
+        candidate.host = str(IPv4Address(candidate.host))
+    except (TypeError, ValueError):
+        raise ValueError("Listening address must be an IPv4 address.") from None
+    for port in (candidate.tcp_port, candidate.discovery_port):
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Ports must be integers between 1 and 65535.")
+    if candidate.tcp_port == candidate.discovery_port:
+        raise ValueError("Listening and discovery ports must differ.")
+    if type(candidate.max_file_size_mb) is not int or not 1 <= candidate.max_file_size_mb <= 4096:
+        raise ValueError("File size limit must be between 1 and 4096 MiB.")
+    if any(type(value) is not bool for value in (candidate.discovery_enabled, candidate.notify_transfers, candidate.show_activity_on_overview)):
+        raise ValueError("Discovery and display preferences must be true or false.")
+    if candidate.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        raise ValueError("Choose a supported logging level.")
+    if not isinstance(candidate.download_dir, (str, Path)) or not str(candidate.download_dir).strip():
+        raise ValueError("Enter a download directory.")
+    candidate.download_dir = Path(candidate.download_dir).expanduser().resolve()
+    return candidate
 
 
 def load_config(env: Mapping[str, str] | None = None, *, load_dotenv_file: bool = True) -> AppConfig:

@@ -1,0 +1,17 @@
+# Changelog
+
+## 1.0.0
+
+- Expanded the Streamlit workspace to eight pages, including Activity and Diagnostics.
+- Clarified first-contact peer trust, remembered device fingerprints, and states that require confirmation from the other user.
+- Updated message and file-transfer workflows, recorded outcomes, and exposed live runtime and storage diagnostics.
+- Added persisted settings behavior and redacted message bodies from legacy activity payloads. Conversation history remains in the local message store.
+- Expanded loopback workflow tests and added user and developer guides.
+
+Peer protocol version 2 requires the updated application on both participating devices. Existing local profiles remain usable. Review [troubleshooting](docs/TROUBLESHOOTING.md) for upgrade and network issues.
+
+The database upgrade clears trust flags created by 0.1.0 because that version could record a discovery fingerprint without explicit confirmation. Verify previously known devices again after the upgrade.
+
+## 0.1.0
+
+- Added local peer discovery, TLS-protected communication, explicit peer trust, direct messaging, SHA-256-verified file exchange, SQLite history, and operational analytics.

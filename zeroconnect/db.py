@@ -1,4 +1,4 @@
-"""SQLite persistence with thread-local connections and WAL mode."""
+"""SQLite persistence with scoped connections and WAL mode."""
 
 from __future__ import annotations
 
@@ -6,9 +6,21 @@ import json
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+
+_EVENT_FIELDS = {"reason", "code", "size", "transfer_id", "session_id", "direction", "status",
+                 "handshake_ms", "local_confirmation_required"}
+
+
+def event_metadata(payload: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Keep only bounded operational metadata in the activity trail."""
+    return {
+        key: value for key, value in (payload or {}).items()
+        if key in _EVENT_FIELDS and (type(value) in (int, bool) or isinstance(value, str) and len(value) <= 160)
+    }
 
 
 def utc_now() -> str:
@@ -21,30 +33,27 @@ class Database:
     def __init__(self, path: Path | str):
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._local = threading.local()
         self._write_lock = threading.RLock()
         self.initialize()
 
-    def _connection(self) -> sqlite3.Connection:
-        connection = getattr(self._local, "connection", None)
-        if connection is None:
-            connection = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
-            connection.row_factory = sqlite3.Row
+    @contextmanager
+    def _connection(self):
+        connection = sqlite3.connect(self.path, timeout=3)
+        connection.row_factory = sqlite3.Row
+        try:
             connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("PRAGMA busy_timeout=15000")
-            connection.execute("PRAGMA journal_mode=WAL")
-            self._local.connection = connection
-        return connection
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def close(self) -> None:
-        connection = getattr(self._local, "connection", None)
-        if connection is not None:
-            connection.close()
-            self._local.connection = None
+        """Retained for callers. Operations close their own connections."""
 
     def initialize(self) -> None:
-        connection = self._connection()
-        connection.executescript(
+        with self._connection() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -119,31 +128,50 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_messages_peer_time ON messages(peer_id, timestamp);
             CREATE INDEX IF NOT EXISTS idx_transfers_status_time ON transfers(status, started_at);
             CREATE INDEX IF NOT EXISTS idx_events_time ON events(created_at);
+            CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(timestamp);
+            CREATE INDEX IF NOT EXISTS idx_transfers_time ON transfers(started_at);
+            CREATE INDEX IF NOT EXISTS idx_sessions_time ON sessions(started_at);
             """
-        )
-        connection.commit()
+            )
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version < 1:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("PRAGMA secure_delete=ON")
+                for row in connection.execute("SELECT id,payload_json FROM events"):
+                    try:
+                        payload = json.loads(row["payload_json"])
+                    except (TypeError, ValueError):
+                        payload = {}
+                    clean = event_metadata(payload if isinstance(payload, dict) else {})
+                    connection.execute("UPDATE events SET payload_json=? WHERE id=?", (json.dumps(clean), row["id"]))
+                # The original protocol could pin a discovery fingerprint without a confirmation.
+                connection.execute("UPDATE peers SET trusted=0 WHERE trusted<>0")
+                connection.execute("PRAGMA user_version=1")
 
-    def _execute_write(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
-        with self._write_lock:
-            connection = self._connection()
-            cursor = connection.execute(sql, tuple(params))
-            connection.commit()
-            return cursor
+    def _execute_write(self, sql: str, params: Iterable[Any] = ()) -> int:
+        with self._write_lock, self._connection() as connection:
+            return int(connection.execute(sql, tuple(params)).lastrowid or 0)
 
     def _fetch_all(self, sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
-        rows = self._connection().execute(sql, tuple(params)).fetchall()
-        return [dict(row) for row in rows]
+        with self._connection() as connection:
+            return [dict(row) for row in connection.execute(sql, tuple(params))]
 
     def _fetch_one(self, sql: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
-        row = self._connection().execute(sql, tuple(params)).fetchone()
-        return dict(row) if row else None
+        with self._connection() as connection:
+            row = connection.execute(sql, tuple(params)).fetchone()
+            return dict(row) if row else None
 
     def set_setting(self, key: str, value: Any) -> None:
-        self._execute_write(
-            "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (key, json.dumps(value), utc_now()),
-        )
+        self.set_settings({key: value})
+
+    def set_settings(self, values: Mapping[str, Any]) -> None:
+        now = utc_now()
+        with self._write_lock, self._connection() as connection:
+            connection.executemany(
+                "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                [(key, json.dumps(value), now) for key, value in values.items()],
+            )
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         row = self._fetch_one("SELECT value FROM settings WHERE key=?", (key,))
@@ -215,17 +243,16 @@ class Database:
         return self._fetch_all("SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?", (limit,))
 
     def insert_message(self, values: Mapping[str, Any]) -> int:
-        cursor = self._execute_write(
+        return self._execute_write(
             "INSERT INTO messages(session_id,peer_id,direction,body,timestamp,status) VALUES(?,?,?,?,?,?)",
             (values.get("session_id"), values["peer_id"], values.get("direction", "outbound"), values["body"], values.get("timestamp", utc_now()), values.get("status", "sent")),
         )
-        return int(cursor.lastrowid)
 
     def list_messages(self, peer_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         if peer_id:
-            rows = self._fetch_all("SELECT * FROM messages WHERE peer_id=? ORDER BY timestamp DESC LIMIT ?", (peer_id, limit))
+            rows = self._fetch_all("SELECT * FROM messages WHERE peer_id=? ORDER BY timestamp DESC, id DESC LIMIT ?", (peer_id, limit))
         else:
-            rows = self._fetch_all("SELECT * FROM messages ORDER BY timestamp DESC LIMIT ?", (limit,))
+            rows = self._fetch_all("SELECT * FROM messages ORDER BY timestamp DESC, id DESC LIMIT ?", (limit,))
         return rows[::-1]
 
     def create_transfer(self, values: Mapping[str, Any]) -> str:
@@ -253,11 +280,90 @@ class Database:
         return rows
 
     def record_event(self, event_type: str, payload: Mapping[str, Any] | None = None, peer_id: str | None = None) -> int:
-        cursor = self._execute_write("INSERT INTO events(event_type,peer_id,created_at,payload_json) VALUES(?,?,?,?)", (event_type, peer_id, utc_now(), json.dumps(dict(payload or {}), default=str)))
-        return int(cursor.lastrowid)
+        return self._execute_write(
+            "INSERT INTO events(event_type,peer_id,created_at,payload_json) VALUES(?,?,?,?)",
+            (event_type, peer_id, utc_now(), json.dumps(event_metadata(payload))),
+        )
 
-    def list_events(self, limit: int = 100) -> list[dict[str, Any]]:
-        return self._fetch_all("SELECT * FROM events ORDER BY created_at DESC, id DESC LIMIT ?", (limit,))
+    def list_events(self, limit: int = 100, offset: int = 0, category: str | None = None) -> list[dict[str, Any]]:
+        rows = self._fetch_all(
+            "SELECT * FROM events WHERE (? IS NULL OR event_type LIKE ?) ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (category, f"{category}.%", max(0, min(limit, 1000)), max(0, offset)),
+        )
+        for row in rows:
+            row["payload"] = json.loads(row["payload_json"])
+        return rows
+
+    def get_transfer(self, transfer_id: str) -> dict[str, Any] | None:
+        return self._fetch_one("SELECT * FROM transfers WHERE transfer_id=?", (transfer_id,))
+
+    def recover_interrupted(self) -> None:
+        now = utc_now()
+        with self._write_lock, self._connection() as connection:
+            connection.execute(
+                "UPDATE transfers SET status='failed', error='Interrupted by application restart', completed_at=? "
+                "WHERE status IN ('pending','awaiting_acceptance','transferring','awaiting_verification','verifying')", (now,),
+            )
+            connection.execute(
+                "UPDATE sessions SET state='closed', ended_at=? WHERE ended_at IS NULL "
+                "AND state IN ('active','connecting','pending_trust','waiting_for_peer')",
+                (now,),
+            )
+
+    def health(self) -> dict[str, Any]:
+        with self._connection() as connection:
+            mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            connection.execute("SELECT id FROM events LIMIT 1").fetchone()
+        return {"status": "Readable", "journal_mode": mode, "schema_version": version}
+
+    def analytics_snapshot(self, since: str) -> dict[str, Any]:
+        """Read aggregate counts and bounded detail from one database snapshot."""
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+
+            def rows(sql: str) -> list[dict[str, Any]]:
+                return [dict(row) for row in connection.execute(sql, (since,))]
+
+            summary = rows("""
+                SELECT COUNT(*) AS total_transfers,
+                       COUNT(CASE WHEN status='completed' THEN 1 END) AS successful_transfers,
+                       COUNT(CASE WHEN status='failed' THEN 1 END) AS failed_transfers,
+                       COUNT(CASE WHEN status='rejected' THEN 1 END) AS rejected_transfers,
+                       COALESCE(SUM(bytes_transferred),0) AS bytes_transferred,
+                       AVG(CASE WHEN status='completed' THEN average_bps END) AS average_bps
+                FROM transfers WHERE COALESCE(started_at,'') >= ?
+            """)[0]
+            transfer_days = rows("""
+                SELECT substr(started_at,1,10) AS day, COUNT(*) AS count,
+                       SUM(bytes_transferred) AS bytes, status,
+                       AVG(CASE WHEN status='completed' THEN average_bps END) AS average_bps
+                FROM transfers WHERE started_at >= ? GROUP BY day,status ORDER BY day,status
+            """)
+            message_days = rows("""
+                SELECT substr(timestamp,1,10) AS day, COUNT(*) AS count, direction
+                FROM messages WHERE timestamp >= ? GROUP BY day,direction ORDER BY day,direction
+            """)
+            connection_days = rows("""
+                SELECT substr(started_at,1,10) AS day, COUNT(*) AS count, state
+                FROM sessions WHERE started_at >= ? GROUP BY day,state ORDER BY day,state
+            """)
+            transfer_sizes = rows("""
+                SELECT CASE WHEN size < 1024 THEN 'Under 1 KiB'
+                            WHEN size < 1048576 THEN '1 KiB–1 MiB'
+                            WHEN size < 10485760 THEN '1–10 MiB'
+                            ELSE '10 MiB and up' END AS bucket, COUNT(*) AS count
+                FROM transfers WHERE started_at >= ? AND status='completed'
+                GROUP BY bucket ORDER BY MIN(size)
+            """)
+            recent_sessions = rows("""
+                SELECT session_id,peer_id,direction,state,started_at,connected_at,ended_at
+                FROM sessions WHERE started_at >= ? ORDER BY started_at DESC LIMIT 100
+            """)
+        summary["total_messages"] = sum(row["count"] for row in message_days)
+        summary["total_sessions"] = sum(row["count"] for row in connection_days)
+        return {"summary": summary, "transfer_days": transfer_days, "message_days": message_days,
+                "connection_days": connection_days, "transfer_sizes": transfer_sizes, "recent_sessions": recent_sessions}
 
     def overview_metrics(self) -> dict[str, Any]:
         transfer = self._fetch_one("SELECT COUNT(*) AS total, SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS successful, SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, COALESCE(SUM(bytes_transferred),0) AS bytes, COALESCE(AVG(CASE WHEN status='completed' THEN average_bps END),0) AS avg_bps FROM transfers") or {}

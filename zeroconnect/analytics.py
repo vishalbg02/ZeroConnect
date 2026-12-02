@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .db import Database
@@ -10,6 +11,13 @@ from .db import Database
 
 def overview(db: Database) -> dict[str, Any]:
     return db.overview_metrics()
+
+
+def snapshot(db: Database, days: int | None = None) -> dict[str, Any]:
+    if days is not None and (type(days) is not int or not 1 <= days <= 3650):
+        raise ValueError("Choose a range between 1 and 3650 days.")
+    since = "" if days is None else (datetime.now(timezone.utc).date() - timedelta(days=days - 1)).isoformat()
+    return db.analytics_snapshot(since)
 
 
 def transfer_status_distribution(db: Database) -> list[dict[str, Any]]:
@@ -31,9 +39,10 @@ def throughput_summary(db: Database) -> dict[str, float | int]:
 def insights(db: Database) -> list[str]:
     metrics = db.overview_metrics()
     results: list[str] = []
-    if metrics["total_transfers"] == 0:
+    finalized = metrics["successful_transfers"] + metrics["failed_transfers"]
+    if finalized == 0:
         return ["Complete a file transfer to unlock performance insights."]
-    success_rate = metrics["successful_transfers"] / metrics["total_transfers"]
+    success_rate = metrics["successful_transfers"] / finalized
     if success_rate == 1:
         results.append("All recorded transfers completed successfully.")
     elif success_rate < 0.8:

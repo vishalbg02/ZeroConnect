@@ -1,84 +1,135 @@
-"""Direct file transfer workspace."""
-
-from __future__ import annotations
-
-from typing import Any
+"""Compose file offers, review incoming requests, and track integrity."""
 
 import streamlit as st
 
-from zeroconnect.services.transfers import FileTransferService
+from .common import (
+    empty_state, fmt_bytes, fmt_speed, fmt_time, id_labels, is_pending,
+    page_header, page_link, panel_header, peer_label, record_status, submit_job,
+    table, text,
+)
 
-from .common import as_rows, call, empty_state, fmt_bytes, fmt_time, html_text, page_header, panel_header, section_header, status_html
-
-
-def _status_tone(status: str) -> str:
-    if status in {"completed", "success", "succeeded"}:
-        return "success"
-    if status in {"failed", "error", "verification_failed"}:
-        return "danger"
-    return "warning"
+_ACTIVE = {"transferring", "verifying", "awaiting_verification", "awaiting_acceptance"}
 
 
-def render(runtime: Any) -> None:
-    page_header("Exchange", "File transfers", "Move files directly between trusted peers with explicit acceptance and SHA-256 verification.", "file")
-    peers = as_rows(call(runtime, ("list_peers", "get_peers"), default=[]))
-    connected = [peer for peer in peers if str(peer.get("status", "")).lower() in {"online", "connected", "reachable"}]
-    history = as_rows(call(runtime, ("list_transfers", "get_transfers"), limit=200, default=[]))
-    pending = as_rows(call(runtime, ("pending_transfers", "list_pending_transfers"), default=[]))
-    completed = [row for row in history if str(row.get("status", "")).lower() == "completed"]
-    failed = [row for row in history if str(row.get("status", "")).lower() in {"failed", "error"}]
-    total_bytes = sum(int(row.get("size", 0) or 0) for row in history)
-    summary = st.columns(4)
-    summary[0].metric("All transfers", len(history))
-    summary[1].metric("Awaiting action", len(pending))
-    summary[2].metric("Verified", len(completed))
-    summary[3].metric("Data moved", fmt_bytes(total_bytes))
+def render(runtime) -> None:
+    page_header("File Transfers", "Send files directly to trusted peers and review verified receipts.")
+    peers = runtime.list_peers()
+    labels = id_labels(peers)
+    compose, inbox = st.columns([1, 1.25], vertical_alignment="top")
+    with compose:
+        _compose(runtime, peers)
+    with inbox:
+        _inbox(runtime, labels)
 
-    left, right = st.columns([.9, 1.35], gap="large")
-    service = FileTransferService(runtime, int(call(runtime, ("max_file_size",), default=100 * 1024 * 1024) or 100 * 1024 * 1024))
-    with left:
-        panel_header("Send a file", "The recipient must accept before bytes are sent.", "file")
-        if not connected:
-            empty_state("No connected peers", "Open the Peers page and establish a trusted session first.")
-        else:
-            options = {str(peer.get("display_name", peer.get("name", peer.get("peer_id")))): peer for peer in connected}
-            selected = st.selectbox("Recipient", list(options))
-            uploaded = st.file_uploader("Choose a file", label_visibility="visible")
-            if uploaded is not None:
-                st.markdown(f'<div class="zc-row"><div><div class="zc-row-title">{html_text(uploaded.name)}</div><div class="zc-row-meta">Ready to send</div></div><div class="zc-row-value">{fmt_bytes(uploaded.size)}</div></div>', unsafe_allow_html=True)
-            if uploaded is not None and st.button("Send securely", type="primary", use_container_width=True):
-                from pathlib import Path
-                import tempfile
-                temp_dir = call(runtime, ("temp_directory",), default=None)
-                target = Path(temp_dir or tempfile.gettempdir()) / uploaded.name
-                target.write_bytes(uploaded.getbuffer())
-                peer_id = str(options[selected].get("peer_id", options[selected].get("id")))
-                ok, message, _ = service.send(peer_id, target)
-                st.success(message) if ok else st.error(message)
+    records = runtime.list_transfers(limit=100)
+    active = [record for record in records if record.get("status") in _ACTIVE]
+    if active:
+        with st.container(border=True):
+            panel_header("In progress")
+            for item in active:
+                _progress(item, labels)
 
-    with right:
-        panel_header("Incoming requests", "Review before accepting files into the configured download directory.", "shield")
-        if not pending:
-            empty_state("No pending requests", "Incoming transfer offers will appear here before any file is written.")
-        else:
-            for transfer in pending:
-                transfer_id = str(transfer.get("transfer_id", transfer.get("id")))
-                st.markdown(f'<div class="zc-row"><div><div class="zc-row-title">{html_text(transfer.get("filename", "Incoming file"))}</div><div class="zc-row-meta">{fmt_bytes(transfer.get("size", 0))} · from {html_text(transfer.get("peer_id", "peer"))}</div></div><div class="zc-row-value">Pending</div></div>', unsafe_allow_html=True)
-                accept, reject = st.columns(2)
-                with accept:
-                    if st.button("Accept", key=f"accept_{transfer_id}", use_container_width=True):
-                        ok, message = service.accept(transfer_id)
-                        st.success(message) if ok else st.error(message)
-                with reject:
-                    if st.button("Reject", key=f"reject_{transfer_id}", use_container_width=True):
-                        ok, message = service.reject(transfer_id)
-                        st.info(message) if ok else st.error(message)
+    with st.container(border=True):
+        panel_header("Transfer history", "Latest 100 recorded offers")
+        if not records:
+            empty_state("No recorded transfers", "Once you send or receive a file, its status and integrity details appear here.")
+            return
+        mode = st.segmented_control("Filter transfers", ("All", "Verified", "Failed", "Declined"),
+                                    default="All", key="zc-transfer-filter")
+        filter_status = {"Verified": "completed", "Failed": "failed", "Declined": "rejected"}.get(mode)
+        filtered = [record for record in records if not filter_status or record.get("status") == filter_status]
+        if not filtered:
+            st.caption("No transfers match this filter.")
+            return
+        table(("File", "Peer", "Size", "Speed", "Status"), [
+            (text(item.get("filename")), text(labels.get(item.get("peer_id"), item.get("peer_id"))),
+             text(fmt_bytes(item.get("size"))), text(fmt_speed(item.get("average_bps"))),
+             record_status(item.get("status", "")))
+            for item in filtered
+        ])
+        selection = st.selectbox(
+            "Inspect transfer",
+            options=filtered,
+            index=None,
+            format_func=lambda rec: f"{rec['filename']} · {fmt_time(rec.get('started_at'), compact=True)} · {rec['transfer_id'][-8:]}",
+        )
+        if selection is not None:
+            _details(selection)
 
-    section_header("Transfer history", "Integrity and throughput data recorded locally")
-    if not history:
-        empty_state("No transfer history", "Completed and failed transfers will appear here after the first exchange.")
-    else:
-        for transfer in history:
-            status = str(transfer.get("status", "unknown")).lower()
-            status_label = status.replace("_", " ").title()
-            st.markdown(f'<div class="zc-row"><div style="display:flex;gap:.7rem;align-items:center"><span class="zc-link">{status_html(status_label, _status_tone(status))}</span><div><div class="zc-row-title">{html_text(transfer.get("filename", "File"))}</div><div class="zc-row-meta">{html_text(transfer.get("direction", "transfer").title())} · {fmt_bytes(transfer.get("size", 0))} · {html_text(fmt_time(transfer.get("completed_at", transfer.get("created_at"))))}</div></div></div><div class="zc-row-value"><span class="zc-mono">{html_text(str(transfer.get("sha256", "—"))[:16])}</span></div></div>', unsafe_allow_html=True)
+
+def _compose(runtime, peers: list[dict]) -> None:
+    with st.container(border=True):
+        panel_header("Send a file")
+        recipients = {str(item["peer_id"]): item for item in peers if item.get("status") == "connected"}
+        if not recipients:
+            empty_state("No connected peers", "Confirm both devices' fingerprints before sending a file.")
+            page_link("peers", "Open Peers")
+            return
+        pending = is_pending("offer-file")
+        limits = runtime.max_file_size()
+        recipient = st.selectbox("Recipient", list(recipients),
+                                 format_func=lambda key: f"{peer_label(recipients[key])} · {key[-8:]}")
+        upload = st.file_uploader("Choose a file", max_upload_size=limits // 1024 ** 2,
+                                  disabled=pending, key="zc-transfer-upload")
+        clicked = st.button("Send file", type="primary", width="stretch", disabled=pending or upload is None)
+        if clicked and upload:
+            if upload.size > limits:
+                st.error(f"Choose a file of {fmt_bytes(limits)} or smaller.")
+                return
+            submit_job(runtime, "offer-file", "offer_upload", recipient, upload.name, upload.getbuffer(),
+                       working="Preparing file offer…", success="File offered to the peer.")
+
+
+def _inbox(runtime, labels: dict[str, str]) -> None:
+    with st.container(border=True):
+        panel_header("Incoming requests")
+        requests = [item for item in runtime.pending_transfers()
+                    if item.get("direction") in {"incoming", "inbound"}]
+        if not requests:
+            empty_state("Nothing to review", "Files offered by connected peers wait here for your approval.")
+            return
+        for item in requests:
+            transfer_id = item["transfer_id"]
+            peer_id = item.get("peer_id", "")
+            st.html(
+                f'<div class="zc-row"><div><strong>{text(item.get("filename"))}</strong>'
+                f'<small>{text(labels.get(peer_id, peer_id))} · {text(fmt_bytes(item.get("size")))}</small></div>'
+                f'{record_status("pending")}</div>'
+            )
+            pending = is_pending(f"decision-{transfer_id}")
+            yes, no = st.columns(2)
+            with yes:
+                if st.button("Accept", key=f"accept-{transfer_id}", width="stretch",
+                             type="primary", disabled=pending):
+                    submit_job(runtime, f"decision-{transfer_id}", "accept_transfer", transfer_id,
+                               working="Accepting file…", success="File accepted.")
+            with no:
+                if st.button("Reject", key=f"reject-{transfer_id}", width="stretch", disabled=pending):
+                    submit_job(runtime, f"decision-{transfer_id}", "reject_transfer", transfer_id,
+                               working="Rejecting file…", success="File rejected.")
+
+
+def _progress(item: dict, labels: dict[str, str]) -> None:
+    peer_id = item.get("peer_id")
+    done = item.get("bytes_transferred") or 0
+    size = item.get("size") or 0
+    st.html(f'<div class="zc-row"><div><strong>{text(item.get("filename"))}</strong>'
+            f'<small>{text(labels.get(peer_id, peer_id))} · {text(fmt_speed(item.get("average_bps")))}</small></div>'
+            f'{record_status(item.get("status", ""))}</div>')
+    st.progress(min(1.0, max(0.0, done / size)) if size else 0.0,
+                text=f"{fmt_bytes(done)} / {fmt_bytes(size)}")
+
+
+def _details(selection: dict) -> None:
+    started = fmt_time(selection.get("started_at"))
+    finished = fmt_time(selection.get("completed_at"))
+    st.caption(f"Started {started} · Finished {finished}")
+    if selection.get("sha256"):
+        label = "Verified SHA-256" if selection.get("status") == "completed" else "Reported SHA-256"
+        st.caption(label)
+        st.code(selection["sha256"], language=None, wrap_lines=True)
+    if selection.get("stored_path") and selection.get("status") == "completed":
+        st.caption("Saved locally")
+        st.code(selection["stored_path"], language=None, wrap_lines=True)
+    if selection.get("error") and selection.get("status") == "failed":
+        st.caption(str(selection["error"])[:240])

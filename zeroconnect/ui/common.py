@@ -1,112 +1,253 @@
-"""Reusable UI helpers and runtime adapters."""
+"""Formatting, components, and browser-session command tracking."""
 
 from __future__ import annotations
 
+from concurrent.futures import Future
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from typing import Any, Callable
 
 import streamlit as st
 
-
-def call(runtime: Any, names: tuple[str, ...], *args: Any, default: Any = None, **kwargs: Any) -> Any:
-    for name in names:
-        fn = getattr(runtime, name, None)
-        if callable(fn):
-            try:
-                return fn(*args, **kwargs)
-            except TypeError:
-                try:
-                    return fn(*args)
-                except Exception:
-                    return default
-            except Exception:
-                return default
-    return default
+from zeroconnect.security.handshake import HandshakeError
 
 
-def as_rows(value: Any) -> list[dict[str, Any]]:
-    if value is None:
-        return []
-    if isinstance(value, dict):
-        return [dict(value)]
+_STATUS = {
+    "connected": ("Connected", "success"),
+    "pending_trust": ("Review fingerprint", "warning"),
+    "waiting_for_peer": ("Waiting for peer", "warning"),
+    "discovered": ("Discovered", "info"),
+    "offline": ("Offline", "neutral"),
+    "rejected": ("Rejected", "neutral"),
+    "trust_error": ("Fingerprint changed", "danger"),
+    "pending": ("Awaiting your approval", "warning"),
+    "awaiting_acceptance": ("Awaiting approval", "warning"),
+    "transferring": ("Transferring", "info"),
+    "verifying": ("Verifying", "info"),
+    "awaiting_verification": ("Awaiting verification", "info"),
+    "completed": ("Verified", "success"),
+    "failed": ("Failed", "danger"),
+    "interrupted": ("Interrupted", "danger"),
+}
+
+_EVENT_TITLES = {
+    "runtime.started": "Listener started",
+    "runtime.stopped": "Listener stopped",
+    "peer.discovered": "Peer discovered",
+    "peer.connected": "Peer connected",
+    "peer.trusted": "Fingerprint confirmed",
+    "peer.disconnected": "Peer disconnected",
+    "peer.trust_required": "Fingerprint awaiting review",
+    "peer.awaiting_trust": "Fingerprint awaiting confirmation",
+    "connection.requested": "Connection requested",
+    "connection.failed": "Connection failed",
+    "peer.trust_error": "Peer fingerprint changed",
+    "peer.rejected": "Peer rejected",
+    "message.sent": "Message sent",
+    "message.received": "Message received",
+    "transfer.offered": "File offered",
+    "transfer.requested": "Incoming file request",
+    "transfer.accepted": "File offer accepted",
+    "transfer.completed": "File verified",
+    "transfer.rejected": "File declined",
+    "transfer.failed": "Transfer failed",
+    "network.error": "Network error",
+}
+
+
+@dataclass
+class Job:
+    future: Future
+    working: str
+    success: str
+    on_success: Callable[[Any], None] | None
+    on_failure: Callable[[], None] | None
+
+
+def _jobs() -> dict[str, Job]:
+    return st.session_state.setdefault("zc_jobs", {})
+
+
+def is_pending(key: str) -> bool:
+    return key in _jobs()
+
+
+def submit_job(runtime, key: str, method: str, *args, working: str, success: str,
+               on_success: Callable[[Any], None] | None = None,
+               on_failure: Callable[[], None] | None = None, **kwargs) -> None:
+    if is_pending(key):
+        return
     try:
-        return [dict(row) for row in value]
-    except (TypeError, ValueError):
-        return []
+        future = runtime.submit(method, *args, **kwargs)
+    except (RuntimeError, ValueError, OSError) as error:
+        if on_failure:
+            on_failure()
+        st.error(_job_error(error))
+        return
+    st.session_state.pop("zc_command_error", None)
+    _jobs()[key] = Job(future, working, success, on_success, on_failure)
+    st.caption(working)
 
 
-def fmt_bytes(value: Any) -> str:
-    try:
-        amount = float(value or 0)
-    except (TypeError, ValueError):
-        amount = 0
-    for unit in ("B", "KB", "MB", "GB"):
-        if amount < 1024 or unit == "GB":
-            return f"{amount:.1f} {unit}" if unit != "B" else f"{amount:.0f} B"
+def monitor_jobs(runtime) -> None:
+    for key, job in list(_jobs().items()):
+        if not job.future.done():
+            st.caption(job.working)
+            continue
+        del _jobs()[key]
+        try:
+            result = job.future.result()
+            if result is False:
+                raise RuntimeError("The operation could not be completed. Refresh the page and try again.")
+            if job.on_success:
+                job.on_success(result)
+        except Exception as error:
+            if job.on_failure:
+                job.on_failure()
+            st.session_state["zc_command_error"] = _job_error(error)
+        else:
+            st.toast(job.success, icon=":material/check_circle:")
+    if message := st.session_state.get("zc_command_error"):
+        notice, action = st.columns([4, 1], vertical_alignment="center")
+        notice.error(message)
+        action.button("Dismiss", key="zc-dismiss-error", on_click=_clear_error)
+    if runtime.get_config().notify_transfers:
+        current = {item["transfer_id"] for item in runtime.pending_transfers()
+                   if item.get("direction") in {"incoming", "inbound"}}
+        previous = st.session_state.get("zc_notified_offers", set())
+        new = current - previous
+        if new:
+            count = len(new)
+            st.toast(f"{count} incoming file {'request' if count == 1 else 'requests'}.",
+                     icon=":material/inbox:")
+        st.session_state["zc_notified_offers"] = current
+    else:
+        st.session_state.pop("zc_notified_offers", None)
+
+
+def _clear_error() -> None:
+    st.session_state.pop("zc_command_error", None)
+
+
+def _job_error(error: Exception) -> str:
+    if isinstance(error, TimeoutError):
+        return "The peer did not respond in time. Check its address, port, and firewall."
+    if isinstance(error, ConnectionRefusedError):
+        return "The peer refused the connection. Verify that its listener is running."
+    if isinstance(error, (ValueError, RuntimeError, PermissionError, HandshakeError)):
+        return str(error)[:240] or "The operation could not be completed."
+    if isinstance(error, ConnectionError):
+        return "The peer connection closed. Reconnect and try again."
+    if isinstance(error, OSError):
+        return error.strerror or "A network or storage operation failed."
+    return "The operation failed. Review recent events in Diagnostics."
+
+
+def fmt_bytes(value: float | int | None) -> str:
+    amount = float(value or 0)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(amount) < 1024 or unit == "TiB":
+            return f"{amount:.0f} B" if unit == "B" else f"{amount:.1f} {unit}"
         amount /= 1024
-    return "0 B"
+    raise AssertionError("missing byte unit")
 
 
-def fmt_time(value: Any) -> str:
+def fmt_speed(value: float | int | None) -> str:
+    return f"{fmt_bytes(value)}/s" if value is not None else "—"
+
+
+def fmt_time(value: Any, *, compact: bool = False) -> str:
     if not value:
         return "—"
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return parsed.astimezone().strftime("%d %b %Y, %H:%M")
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone()
+        return parsed.strftime("%d %b, %H:%M" if compact else "%d %b %Y, %H:%M:%S")
     except (TypeError, ValueError):
         return str(value)
 
 
-def html_text(value: Any) -> str:
-    return escape(str(value if value is not None else ""))
+def text(value: Any) -> str:
+    return escape(str(value)) if value is not None else ""
 
 
-def icon(name: str, size: int = 18) -> str:
-    paths = {
-        "pulse": '<path d="M3 12h4l2-7 4 14 2-7h6"/>',
-        "users": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
-        "message": '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7A8.4 8.4 0 0 1 4 11.5a8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/>',
-        "file": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>',
-        "chart": '<path d="M3 3v18h18"/><path d="m7 16 4-5 3 3 5-7"/>',
-        "settings": '<path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.7 1.7-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-2.4v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1-1.7-1.7.1-.1A1.7 1.7 0 0 0 8.4 15a1.7 1.7 0 0 0-1.6-1H6.6v-2.4h.2a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L8 8.6l1.7-1.7.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1 1.6v.2h2.4v-.2a1.7 1.7 0 0 0 1-1.6 1.7 1.7 0 0 0 1.9.3l.1-.1 1.7 1.7-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2V14h-.2a1.7 1.7 0 0 0-1.6 1Z"/>',
-        "shield": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>',
-        "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
-    }
-    path = paths.get(name, paths["pulse"])
-    return f'<svg aria-hidden="true" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{path}</svg>'
+def title_case(value: Any) -> str:
+    return str(value).replace("_", " ").replace(".", " ").strip().capitalize()
 
 
-def page_header(eyebrow: str, title: str, copy: str, icon_name: str = "pulse") -> None:
-    st.markdown(f'<div class="zc-page-header"><div class="zc-page-header-copy"><div class="zc-eyebrow">{icon(icon_name, 14)}&nbsp;&nbsp;{html_text(eyebrow)}</div><h1 class="zc-heading">{html_text(title)}</h1><p class="zc-copy">{html_text(copy)}</p></div></div>', unsafe_allow_html=True)
+def page_header(title: str, description: str) -> None:
+    st.html(f'<header class="zc-page-header"><h1 class="zc-heading">{text(title)}</h1>'
+            f'<p class="zc-copy">{text(description)}</p></header>')
 
 
-def section_header(title: str, subtitle: str | None = None) -> None:
-    subtitle_html = f'<div class="zc-section-subtitle">{html_text(subtitle)}</div>' if subtitle else ""
-    st.markdown(f'<div class="zc-section-head"><div><div class="zc-section-title">{html_text(title)}</div>{subtitle_html}</div></div>', unsafe_allow_html=True)
+def page_link(slug: str, label: str) -> None:
+    st.page_link(st.session_state["zc_routes"][slug], label=label, icon=":material/arrow_forward:")
 
 
-def panel_header(title: str, subtitle: str | None = None, icon_name: str | None = None) -> None:
-    icon_html = f'<span class="zc-link">{icon(icon_name, 16)}</span>' if icon_name else ""
-    subtitle_html = f'<div class="zc-panel-meta">{html_text(subtitle)}</div>' if subtitle else ""
-    st.markdown(f'<div class="zc-panel-head"><div><div class="zc-panel-title">{icon_html}&nbsp;{html_text(title)}</div>{subtitle_html}</div></div>', unsafe_allow_html=True)
+def panel_header(title: str, detail: str | None = None) -> None:
+    subtitle = f'<p class="zc-panel-meta">{text(detail)}</p>' if detail else ""
+    st.html(f'<div class="zc-panel-head"><h2 class="zc-panel-title">{text(title)}</h2>{subtitle}</div>')
 
 
-def metric_card(label: str, value: Any, detail: str, accent: bool = False) -> None:
-    accent_class = " zc-metric-accent" if accent else ""
-    st.markdown(f'<div class="zc-metric{accent_class}"><div class="zc-metric-label">{html_text(label)}</div><div class="zc-metric-value">{html_text(value)}</div><div class="zc-metric-detail">{html_text(detail)}</div></div>', unsafe_allow_html=True)
+def metrics(items: list[tuple[str, Any, str]]) -> None:
+    cards = "".join(
+        f'<div class="zc-metric"><div class="zc-metric-label">{text(label)}</div>'
+        f'<div class="zc-metric-value">{text(value)}</div>'
+        f'<div class="zc-metric-detail">{text(detail)}</div></div>'
+        for label, value, detail in items
+    )
+    st.html(f'<div class="zc-metric-grid" style="--count:{len(items)}">{cards}</div>')
 
 
-def empty_state(title: str, copy: str, action_label: str | None = None, action: Callable[[], Any] | None = None) -> None:
-    st.markdown(f'<div class="zc-empty"><div class="zc-empty-mark">{icon("arrow", 14)}</div><div><div class="zc-empty-title">{html_text(title)}</div><div class="zc-empty-copy">{html_text(copy)}</div></div></div>', unsafe_allow_html=True)
-    if action_label and action and st.button(action_label):
-        action()
+def empty_state(title: str, detail: str) -> None:
+    st.html(f'<div class="zc-empty"><strong>{text(title)}</strong><p>{text(detail)}</p></div>')
 
 
-def status_pill(label: str, tone: str = "success") -> None:
-    st.markdown(status_html(label, tone), unsafe_allow_html=True)
+def status_html(label: str, tone: str = "neutral") -> str:
+    safe_tone = tone if tone in {"success", "warning", "danger", "info"} else "neutral"
+    return f'<span class="zc-status {safe_tone}"><span class="zc-dot" aria-hidden="true"></span>{text(label)}</span>'
 
 
-def status_html(label: str, tone: str = "success") -> str:
-    safe_tone = tone if tone in {"success", "warning", "danger"} else "success"
-    return f'<span class="zc-status"><span class="zc-dot {safe_tone}"></span>{html_text(label)}</span>'
+def record_status(value: str) -> str:
+    label, tone = _STATUS.get(value, (title_case(value), "neutral"))
+    return status_html(label, tone)
+
+
+def peer_label(peer: dict) -> str:
+    return str(peer.get("display_name") or peer.get("peer_id") or "Peer")
+
+
+def id_labels(peers: list[dict]) -> dict[str, str]:
+    return {str(peer["peer_id"]): peer_label(peer) for peer in peers if peer.get("peer_id")}
+
+
+def table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> None:
+    head = "".join(f'<th scope="col">{text(label)}</th>' for label in headers)
+    body = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows)
+    st.html(f'<div class="zc-table-wrap"><table class="zc-table">'
+            f'<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+
+
+def event_title(event: dict) -> str:
+    event_type = str(event.get("event_type") or "")
+    return _EVENT_TITLES.get(event_type, title_case(event_type) or "Event")
+
+
+def event_detail(event: dict, labels: dict[str, str]) -> str:
+    peer = event.get("peer_id")
+    payload = event.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    detail = labels.get(peer, peer) if peer else None
+    if str(event.get("event_type", "")).startswith("transfer.") and payload.get("filename"):
+        return " · ".join(str(value) for value in (detail, payload["filename"]) if value)
+    return str(detail or title_case(payload.get("component", "")) or "This device")
+
+
+def event_rows(events: list[dict], labels: dict[str, str]) -> None:
+    items = "".join(
+        f'<li class="zc-row"><div><strong>{text(event_title(event))}</strong>'
+        f'<small>{text(event_detail(event, labels))}</small></div>'
+        f'<span>{text(fmt_time(event.get("created_at"), compact=True))}</span></li>'
+        for event in events
+    )
+    st.html(f'<ul class="zc-rows">{items}</ul>')

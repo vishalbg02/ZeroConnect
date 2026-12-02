@@ -1,58 +1,60 @@
 # ZeroConnect
 
+**Secure peer-to-peer collaboration and file exchange for CHRIST University students**
+
 ## Abstract
 
-ZeroConnect is a local-first peer collaboration and file exchange platform for students. Each participating device runs a browser-based Streamlit application with a background networking runtime. Devices discover one another on a local network, authenticate peer identities, exchange messages, and transfer files directly while persisting operational records in SQLite.
+ZeroConnect lets students exchange messages and files directly between participating computers on a local network. A browser interface controls a local Python runtime on each device. Device fingerprints establish peer trust, TLS protects the connection, and SHA-256 verifies received files. Local SQLite records support operational analytics and troubleshooting.
 
 ## Introduction
 
-Students often need to exchange coursework and coordinate in spaces where cloud services are inconvenient or restricted. ZeroConnect explores a direct peer workflow that keeps transfer data on participating devices and presents a simple operational dashboard.
+Students routinely exchange coursework, reports, and presentation materials. A direct local network can support that exchange when internet access or external storage is inconvenient. A usable implementation still needs to identify peers, verify their identity, request recipient consent, and make exchange failures understandable.
 
 ## Problem statement
 
-Common file-sharing tools require accounts, internet access, or third-party storage. A local peer workflow must still handle discovery, authentication, input validation, transfer integrity, persistence, and usability.
+A student should be able to locate another participating computer and exchange a file without a central storage account. The system must protect traffic in transit, require trust decisions for unknown device keys, and distinguish verified delivery from failed or rejected offers.
 
 ## Objectives
 
-- Discover participating peers on a local network.
-- Establish authenticated encrypted sessions.
-- Exchange messages and files directly.
-- Verify file integrity with SHA-256.
-- Persist real operational metrics.
-- Provide a polished browser-based interface.
+- Discover participating devices and support manual IPv4 connection.
+- Require verified device identity before messaging and file exchange.
+- Let the receiver accept or decline a file offer.
+- Verify the received file's exact size and SHA-256 digest.
+- Preserve local history and calculate metrics from actual events.
+- Provide a browser workspace and practical diagnostics for a two-device demonstration.
 
 ## Proposed system
 
-The system uses Streamlit for presentation, a long-lived Python runtime for network operations, SQLite for local persistence, and Python TLS plus certificate fingerprints for authenticated transport. The UI renders real records from the runtime and database.
+Each computer runs Streamlit and a background peer runtime in the same process. Discovery supplies candidate addresses on the LAN. A direct TLS connection carries messages and file data, with application-level verification of the peer key. Users compare full fingerprints at first contact. Later connections can use the identity saved in the local profile.
 
 ## Methodology
 
-The implementation separates UI, services, networking, security, storage, and analytics. Unit tests cover deterministic helpers. Integration tests use two independent local runtimes to exercise connection, messaging, file transfer, persistence, and shutdown paths.
+The system separates the browser interface, identity and transport, networking, transfer handling, and local persistence. Tests exercise both deterministic helpers and independent local runtimes. Loopback makes the peer workflow reproducible under test while keeping LAN broadcast and firewall behavior as separate verification concerns.
 
-## Architecture
+## Architecture and technology
 
-The Streamlit process owns one cached runtime. The runtime starts discovery and a TCP listener in the background. Peer commands are validated, recorded, and dispatched to the network layer. Transfer completion requires matching SHA-256 values before a record is marked successful.
-
-## Technology stack
-
-Python, Streamlit, SQLite, Pandas, NumPy, Plotly, Cryptography, asyncio, sockets, and Pytest.
+Python provides thread management and IPv4 sockets. Streamlit renders the interface. The standard `ssl` module provides TLS 1.3 and Cryptography manages per-device Ed25519 identity. SQLite maintains local preferences, peer trust, messages, sessions, transfer records, and operational events. Pandas, NumPy, and Plotly support analysis and presentation. Pytest runs unit and integration tests. [Architecture](docs/ARCHITECTURE.md)
 
 ## Implementation
 
-The application includes six navigation areas covering overview metrics, peers, messages, transfers, analytics, and settings. Persistent records include peers, sessions, messages, transfers, and operational events.
+The workspace provides Overview, Peers, Messages, File Transfers, Analytics, Activity, Diagnostics, and Settings. The sender offers a file with metadata. The recipient accepts or rejects it, and a successful exchange records the received size, digest, and timing. Existing files survive filename collisions. Metrics use recorded outcomes and measured timings. Fresh profiles show empty states.
 
 ## Testing and results
 
-The automated suite completed with 16 passing tests in the macOS submission environment. This includes unit coverage for configuration, persistence, protocol validation, identity helpers, file safety, analytics, messaging, and transfer validation, plus two-runtime integration coverage for secure connection, messaging, reconnect, file acceptance, SHA-256 verification, and persistence. A Streamlit smoke test also started the application successfully and loaded the six navigation sections in a browser.
+The automated suite checks configuration, identity, protocol framing, input validation, persistence, and analytics. The loopback tests cover direct TLS sessions, message exchange, file verification, rejection, name collisions, restart, and shutdown. See the [testing guide](docs/TESTING.md) for reproduction steps, browser checks, and platform instructions.
+
+On macOS 27.2.1 (Apple Silicon, Python 3.14.5), the automated suite passed 34 tests in four consecutive runs. Two independent Streamlit processes completed manual connection, two-sided fingerprint approval, bilateral messaging, file rejection, verified file acceptance, and a settings save and reload. An independent SHA-256 calculation matched the original and received copies. All eight pages rendered at 1440, 1024, 768, and 390 CSS pixels without main-content horizontal overflow. Two discovery listeners on the same Mac received each other's signed announcements using the default broadcast address. Cross-device LAN discovery remains unverified.
 
 ## Limitations
 
-The MVP targets direct local-network communication. It does not provide internet NAT traversal, a relay service, group messaging, offline delivery, or resumable transfers. Cross-platform instructions are provided, while direct execution verification depends on the available operating systems.
+The system needs a reachable network path between devices. Broadcast discovery depends on local firewall and access point policy. First-contact identity verification depends on the users independently comparing the fingerprints. The local account can read conversation history and received files.
+
+Windows and Linux are compatibility targets. Their real-device behavior should be verified with the provided checklist. Group messaging, offline delivery, resumable transfers, and internet relay are outside this release.
 
 ## Conclusion
 
-ZeroConnect demonstrates a focused local peer workflow that combines authenticated communication, integrity-checked file transfer, operational persistence, and a professional browser interface.
+The project demonstrates a direct student collaboration workflow that combines verified device trust, encrypted peer communication, receiver-approved file transfer, integrity checks, and evidence from local records.
 
 ## Future scope
 
-Future work can add resumable transfers, group sessions, stronger out-of-band identity verification, optional relays, and broader platform automation.
+Future work can expand physical-device and operating-system testing, simplify first-contact verification, and investigate resumable transfers and privacy-preserving local history.

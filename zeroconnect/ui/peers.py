@@ -1,84 +1,100 @@
-"""Peer discovery, identity review, and connection controls."""
-
-from __future__ import annotations
-
-from typing import Any
+"""Discover devices and confirm the identity of direct peers."""
 
 import streamlit as st
 
-from .common import as_rows, call, empty_state, fmt_time, html_text, icon, page_header, panel_header, section_header, status_html
+from .common import (
+    empty_state, fmt_time, is_pending, page_header, page_link, panel_header, peer_label,
+    record_status, submit_job, text,
+)
 
 
-def _tone(status: str) -> str:
-    if status in {"connected", "online", "reachable"}:
-        return "success"
-    if status in {"trust_error", "failed"}:
-        return "danger"
-    return "warning"
-
-
-def render(runtime: Any) -> None:
-    page_header("Network", "Peers", "Discover participating devices, review their identity, and manage direct secure sessions.", "users")
-    peers = as_rows(call(runtime, ("list_peers", "get_peers"), default=[]))
-    connected = [peer for peer in peers if str(peer.get("status", "")).lower() in {"connected", "online", "reachable"}]
-    trusted = [peer for peer in peers if peer.get("trusted")]
-    cols = st.columns(3)
-    cols[0].metric("Visible devices", len(peers))
-    cols[1].metric("Connected", len(connected))
-    cols[2].metric("Trusted identities", len(trusted))
-
-    left, right = st.columns([1.35, .85], gap="large")
+def render(runtime) -> None:
+    page_header("Peers", "Find devices on your network or enter an address. Verify a fingerprint before you connect.")
+    peers = runtime.list_peers()
+    left, right = st.columns([1.65, 1], vertical_alignment="top")
     with left:
-        section_header("Device directory", "Only signed ZeroConnect announcements and known connections appear here")
+        panel_header("Devices", f"{len(peers)} known")
         if not peers:
-            empty_state("No peers discovered", "Discovery may be blocked by the network. Add a known device manually to continue.")
-        else:
-            for index, peer in enumerate(peers):
-                peer_id = str(peer.get("peer_id", peer.get("id", "unknown")))
-                label = str(peer.get("display_name", peer.get("name", peer_id)))
-                status = str(peer.get("status", "offline")).lower()
-                trusted_peer = bool(peer.get("trusted"))
-                with st.container(border=True):
-                    main, state, actions = st.columns([2.6, 1.1, 1.25])
-                    with main:
-                        st.markdown(f'<div style="display:flex;gap:.65rem;align-items:center"><span class="zc-link">{icon("shield", 18)}</span><div><div class="zc-row-title">{html_text(label)}</div><div class="zc-row-meta">{html_text(peer.get("host", peer.get("ip", "—")))}:{html_text(peer.get("port", "—"))} · <span class="zc-mono">{html_text(peer_id[:18])}</span></div></div></div>', unsafe_allow_html=True)
-                        st.caption(f"Fingerprint · {peer.get('fingerprint', 'Pending verification')}")
-                    with state:
-                        st.markdown(status_html("Trusted" if trusted_peer else status.replace("_", " ").title(), "success" if trusted_peer else _tone(status)), unsafe_allow_html=True)
-                    with actions:
-                        if not trusted_peer and status in {"online", "connected", "reachable", "pending", "pending_trust"}:
-                            if st.button("Trust", key=f"trust_{peer_id}_{index}", use_container_width=True):
-                                if call(runtime, ("trust_peer",), peer_id, default=False):
-                                    st.success("Fingerprint trusted.")
-                                    st.rerun()
-                            if st.button("Reject", key=f"reject_{peer_id}_{index}", use_container_width=True):
-                                call(runtime, ("reject_peer",), peer_id, default=None)
-                                st.info("Peer rejected.")
-                        if status not in {"connected", "online", "reachable"}:
-                            if st.button("Connect", key=f"connect_{peer_id}_{index}", use_container_width=True):
-                                result = call(runtime, ("connect_peer", "connect"), peer_id, default=False)
-                                st.success("Connection request started.") if result is not False else st.error("Connection could not be started.")
-                        else:
-                            if st.button("Disconnect", key=f"disconnect_{peer_id}_{index}", use_container_width=True):
-                                call(runtime, ("disconnect_peer", "disconnect"), peer_id, default=None)
-                                st.info("Disconnect requested.")
-                    st.caption(f"Last seen {fmt_time(peer.get('last_seen'))}")
-
+            empty_state("No peers found", "Start the app on another device on this network, or enter its address.")
+        for peer in peers:
+            _peer_card(runtime, peer)
     with right:
-        panel_header("Add a peer manually", "Use a private IPv4 address and the listening port shown on the other device.", "arrow")
-        with st.form("manual_peer"):
-            host = st.text_input("IP address or hostname", placeholder="192.168.1.42")
-            port = st.number_input("Port", min_value=1, max_value=65535, value=8765, step=1)
-            expected = st.text_input("Expected fingerprint", help="Providing the fingerprint trusts the identity during this connection.")
-            submitted = st.form_submit_button("Connect securely", type="primary", use_container_width=True)
-        if submitted:
-            if not host.strip():
-                st.error("Enter an IP address or hostname.")
+        _manual(runtime)
+        with st.container(border=True):
+            panel_header("Finding peers")
+            data = runtime.diagnostics()
+            if not runtime.get_config().get("discovery_enabled", True):
+                st.caption("Discovery is turned off. Use a direct address or enable discovery in Settings.")
+            elif data.get("discovery_error"):
+                st.caption("Discovery reported an error. Try a direct address or open Diagnostics.")
             else:
-                result = call(runtime, ("connect_manual", "connect_to_peer"), host.strip(), int(port), expected.strip() or None, default=None)
-                st.success("Secure connection request started.") if result is not False else st.error("Connection failed. Check the address and firewall.")
-        st.divider()
-        panel_header("Discovery diagnostics", "Broadcast discovery remains optional on networks with client isolation.", "pulse")
-        diagnostics = call(runtime, ("diagnostics", "get_diagnostics"), default={}) or {}
-        for label, value in diagnostics.items():
-            st.markdown(f'<div class="zc-row"><div class="zc-row-title">{html_text(label.replace("_", " ").title())}</div><div class="zc-row-value">{html_text(value)}</div></div>', unsafe_allow_html=True)
+                st.caption("UDP discovery finds participating devices on this local network. Some networks isolate connected devices.")
+            page_link("diagnostics", "Open Diagnostics")
+
+
+def _peer_card(runtime, peer: dict) -> None:
+    peer_id = str(peer["peer_id"])
+    status = peer.get("status", "offline")
+    label = peer_label(peer)
+    with st.container(border=True):
+        st.html(f'<div class="zc-row"><div><strong>{text(label)}</strong>'
+                f'<small>{text(peer.get("host"))}:{text(peer.get("port"))} · {text(peer_id)}</small></div>'
+                f'{record_status(status)}</div>')
+        if status in {"pending_trust", "trust_error", "waiting_for_peer"}:
+            st.caption("Identity fingerprint")
+            st.code(peer.get("fingerprint", "Unavailable"), language=None, wrap_lines=True)
+            if status == "pending_trust":
+                st.caption("Compare this fingerprint with the value on the other device before trusting it.")
+        else:
+            with st.expander("Identity details"):
+                st.caption("Identity fingerprint")
+                st.code(peer.get("fingerprint", "Unavailable"), language=None, wrap_lines=True)
+                if peer.get("certificate_fingerprint"):
+                    st.caption("TLS certificate fingerprint")
+                    st.code(peer["certificate_fingerprint"], language=None, wrap_lines=True)
+                st.caption(f"Last seen {fmt_time(peer.get('last_seen'), compact=True)}")
+        if status == "pending_trust":
+            accept, reject = st.columns(2)
+            with accept:
+                _action(runtime, peer_id, "Trust fingerprint", "trust_peer", "Checking fingerprint…",
+                        "Fingerprint trusted. The other device may still need to confirm.", primary=True)
+            with reject:
+                _action(runtime, peer_id, "Reject", "reject_peer", "Rejecting peer…", "Peer rejected.")
+        elif status in {"waiting_for_peer", "connected"}:
+            if status == "waiting_for_peer":
+                st.caption("Ask the other device to confirm your fingerprint to finish connecting.")
+            _action(runtime, peer_id, "Disconnect", "disconnect_peer", "Disconnecting peer…", "Peer disconnected.")
+        elif status == "trust_error":
+            st.error("The saved identity does not match this peer. Confirm the device’s identity before proceeding.")
+        else:
+            _action(runtime, peer_id, "Connect", "connect_peer", "Connecting to peer…", "Connection opened. Check the peer’s trust status.", primary=True)
+
+
+def _action(runtime, peer_id: str, label: str, method: str, working: str, success: str,
+            primary: bool = False) -> None:
+    key = f"peer-{method}-{peer_id}"
+    pending = any(is_pending(f"peer-{action}-{peer_id}") for action in (
+        "connect_peer", "disconnect_peer", "trust_peer", "reject_peer"
+    ))
+    if st.button(label, key=key, type="primary" if primary else "secondary", disabled=pending):
+        submit_job(runtime, key, method, peer_id, working=working, success=success)
+
+
+def _manual(runtime) -> None:
+    with st.container(border=True):
+        panel_header("Connect manually")
+        with st.form("manual_peer", border=False):
+            address = st.text_input("Peer address or connection code", placeholder="192.168.1.24:8765", max_chars=180)
+            expected = st.text_input("Expected identity fingerprint", max_chars=96,
+                                     help="Optional. Paste the full SHA-256 fingerprint from the other device to confirm it.")
+            submitted = st.form_submit_button("Connect", type="primary", disabled=is_pending("manual-connect"),
+                                              width="stretch")
+        if submitted:
+            fingerprint = expected.strip().lower().replace(":", "")
+            if not address.strip():
+                st.error("Enter the other device’s IP address or connection code.")
+            elif fingerprint and (len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint)):
+                st.error("Enter a 64-character hexadecimal fingerprint.")
+            else:
+                submit_job(runtime, "manual-connect", "connect_manual", address.strip(), None, fingerprint or None,
+                           working="Connecting to peer…", success="Connection opened. Check the peer’s trust status.")

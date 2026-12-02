@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from typing import Any
 
-PROTOCOL_NAME = "zeroconnect"
-PROTOCOL_VERSION = 1
-MAX_TEXT_MESSAGE = 64 * 1024
+from ..security.handshake import PROTOCOL_VERSION as PROTOCOL_VERSION
+
+MAX_TEXT_MESSAGE = 4096
 MAX_DISPLAY_NAME = 128
 MAX_FILENAME = 255
-ALLOWED_MESSAGE_TYPES = frozenset({"chat", "file_offer", "file_accept", "file_reject", "file_chunk", "file_complete", "file_complete_ack", "ping", "pong", "goodbye"})
+CHUNK_SIZE = 64 * 1024
+_HEX_32 = re.compile(r"[0-9a-f]{32}\Z")
+_HEX_64 = re.compile(r"[0-9a-f]{64}\Z")
+_PEER_ID = re.compile(r"zc-[0-9a-f]{12}\Z")
+_EMPTY_PACKETS = {"ready", "ping", "pong", "goodbye"}
+_TRANSFER_PACKETS = {"file_offer", "file_accept", "file_reject", "file_chunk", "file_complete", "file_complete_ack", "file_error"}
 
 
 class ProtocolValidationError(ValueError):
@@ -18,35 +24,64 @@ class ProtocolValidationError(ValueError):
 
 
 def canonical_json(value: dict[str, Any]) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+
+
+def valid_fingerprint(value: object) -> bool:
+    return isinstance(value, str) and bool(_HEX_64.fullmatch(value))
+
+
+def valid_peer_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_PEER_ID.fullmatch(value))
 
 
 def validate_message(message_type: str, payload: dict[str, Any], body_length: int = 0) -> None:
-    if message_type not in ALLOWED_MESSAGE_TYPES:
-        raise ProtocolValidationError("unsupported message type")
-    if not isinstance(payload, dict):
-        raise ProtocolValidationError("payload must be an object")
+    if not isinstance(message_type, str) or not isinstance(payload, dict):
+        raise ProtocolValidationError("Invalid packet fields")
+    if message_type == "file_chunk":
+        if not 0 < body_length <= CHUNK_SIZE:
+            raise ProtocolValidationError("Invalid file chunk length")
+    elif body_length != 0:
+        raise ProtocolValidationError("Unexpected packet body")
+    if message_type in _EMPTY_PACKETS:
+        if payload:
+            raise ProtocolValidationError("Unexpected control packet fields")
+        return
     if message_type == "chat":
         text = payload.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > MAX_TEXT_MESSAGE:
-            raise ProtocolValidationError("invalid chat message")
+        if (not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_MESSAGE
+                or any(not char.isprintable() and char not in "\n\t" for char in text)):
+            raise ProtocolValidationError("Invalid chat message")
+        return
+    if message_type not in _TRANSFER_PACKETS:
+        raise ProtocolValidationError("Unsupported message type")
+    transfer_id = payload.get("transfer_id")
+    if not isinstance(transfer_id, str) or not _HEX_32.fullmatch(transfer_id):
+        raise ProtocolValidationError("Invalid transfer identifier")
     if message_type == "file_offer":
-        name, size, digest = payload.get("filename"), payload.get("size"), payload.get("sha256")
-        if not isinstance(name, str) or not name or len(name.encode("utf-8")) > MAX_FILENAME:
-            raise ProtocolValidationError("invalid filename")
-        if not isinstance(size, int) or size < 0:
-            raise ProtocolValidationError("invalid file size")
-        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
-            raise ProtocolValidationError("invalid SHA-256 digest")
-    if message_type in {"file_chunk", "file_complete"} and body_length < 0:
-        raise ProtocolValidationError("invalid body length")
+        filename = payload.get("filename")
+        if not isinstance(filename, str) or not filename or not filename.isprintable() or len(filename.encode("utf8")) > MAX_FILENAME:
+            raise ProtocolValidationError("Invalid filename")
+    if message_type in {"file_offer", "file_complete"}:
+        _validate_count(payload.get("size"))
+        if not valid_fingerprint(payload.get("sha256")):
+            raise ProtocolValidationError("Invalid SHA-256 digest")
+    if message_type == "file_chunk":
+        _validate_count(payload.get("offset"))
+
+
+def _validate_count(value: object) -> None:
+    if type(value) is not int or not 0 <= value <= 4096 * 1024 * 1024:
+        raise ProtocolValidationError("Invalid byte count")
 
 
 def validate_address(host: str, port: int) -> tuple[str, int]:
+    if not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535:
+        raise ProtocolValidationError("Provide a numeric IP address and a port from 1 to 65535")
     try:
-        ipaddress.ip_address(host)
+        address = ipaddress.ip_address(host)
     except ValueError as exc:
-        raise ProtocolValidationError("host must be an IP address") from exc
-    if not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ProtocolValidationError("invalid port")
-    return host, port
+        raise ProtocolValidationError("Host must be a numeric IP address") from exc
+    if address.is_multicast or address.is_unspecified or str(address) == "255.255.255.255":
+        raise ProtocolValidationError("Provide the peer's unicast IP address")
+    return str(address), port

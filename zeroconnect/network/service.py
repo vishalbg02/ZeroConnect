@@ -1,227 +1,275 @@
-"""Runtime adapter that turns secure peer sockets into application operations."""
-
+"""Runtime adapter for authenticated peer sessions and application operations."""
 from __future__ import annotations
 
-import hashlib
 import os
-import re
+import sqlite3
 import threading
 import time
-import uuid
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import AppConfig
 from ..db import utc_now
-from ..security.identity import IdentityStore
-from .discovery import DiscoveryAnnouncement, PeerDiscovery
-from .peer_manager import PeerConnection, PeerManager
+from ..security.framing import IdleTimeout
+from ..security.handshake import FingerprintMismatch, HandshakeError
+from ..security.identity import IdentityStore, PeerIdentity
+from .discovery import DISCOVERY_LIFETIME, DiscoveryAnnouncement, PeerDiscovery
+from .file_exchange import FileExchange
+from .peer_manager import PeerConnection, PeerManager, parse_connection_code
+from .protocol import valid_fingerprint, validate_address, validate_message
 
-
-_SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
-_CHUNK_SIZE = 64 * 1024
+_TRUST_TIMEOUT = 120.0
+_KEEPALIVE_INTERVAL = 15.0
+_IDLE_TIMEOUT = 45.0
+_SAVED_STATES = {"rejected", "trust_error"}
 
 
 class NetworkService:
-    """Owns discovery, secure sessions, message delivery, and file transfers."""
+    """Own discovery and secure sessions for a single local application process."""
 
     def __init__(self, config: AppConfig, runtime: Any) -> None:
         self.config = config
         self.runtime = runtime
-        identity_dir = config.data_dir / "identity"
-        self.identity = IdentityStore(
-            identity_dir,
-            display_name=config.display_name,
-            passphrase=config.identity_passphrase,
-        ).load_or_create()
-        existing_peers = runtime.db.list_peers()
-        trusted_fingerprints = {
-            str(row.get("fingerprint"))
-            for row in existing_peers
-            if row.get("trusted") and row.get("fingerprint")
-        }
-        self._records = {str(row["peer_id"]): dict(row) for row in existing_peers if row.get("peer_id")}
-        self.peer_manager = PeerManager(
-            self.identity,
-            host=config.host,
-            port=config.tcp_port,
-            on_connected=self._on_connected,
-            on_disconnected=self._on_disconnected,
-            on_error=self._on_error,
-            trusted_fingerprints=trusted_fingerprints,
-        )
+        self.identity: PeerIdentity | None = None
+        self.peer_manager: PeerManager | None = None
+        self._records: dict[str, dict[str, Any]] = {}
         self.discovery: PeerDiscovery | None = None
         self._connections: dict[str, PeerConnection] = {}
-        self._outgoing: dict[str, dict[str, Any]] = {}
-        self._incoming: dict[str, dict[str, Any]] = {}
-        self._incoming_handles: dict[str, Any] = {}
+        self._session_ids: dict[PeerConnection, str] = {}
+        self._readers: set[threading.Thread] = set()
+        self._last_seen: dict[str, float] = {}
+        self._discovered_addresses: dict[str, tuple[str, int]] = {}
         self._lock = threading.RLock()
         self._started = False
+        self._last_error: str | None = None
+        self._files: FileExchange
 
     def start(self) -> None:
         if self._started:
             return
-        self.peer_manager.start()
-        self.discovery = PeerDiscovery(
-            self.identity,
-            tcp_port=self.peer_manager.port,
-            on_peer=self._on_discovered,
-            discovery_port=self.config.discovery_port,
-        )
-        if self.config.discovery_enabled:
-            self.discovery.start()
+        self.identity = IdentityStore(self.config.data_dir / "identity", self.config.display_name, self.config.identity_passphrase).load_or_create()
+        self._records = {str(row["peer_id"]): dict(row) for row in self.runtime.db.list_peers()}
+        self._last_seen.clear()
+        self._discovered_addresses.clear()
+        trusted_fingerprints = {str(row["fingerprint"]) for row in self._records.values() if row.get("trusted")}
+        self.peer_manager = PeerManager(self.identity, host=self.config.host, port=self.config.tcp_port,
+                                        on_connected=self._on_connected, on_disconnected=self._on_disconnected,
+                                        on_error=self._on_error, trusted_fingerprints=trusted_fingerprints)
+        self._files = FileExchange(self.runtime.db, self._publish, self.config, self.identity.peer_id)
+        self._files.recover_partial_files()
+        for record in self._records.values():
+            if record["status"] not in _SAVED_STATES:
+                record["status"] = "offline"
+                self.runtime.db.upsert_peer(record)
+        try:
+            self.peer_manager.start()
+            if self.config.discovery_enabled:
+                self.discovery = PeerDiscovery(self.identity, self.peer_manager.port, self._on_discovered,
+                                               discovery_port=self.config.discovery_port)
+                self.discovery.start()
+        except BaseException:
+            self.peer_manager.stop()
+            raise
         self._started = True
 
     def stop(self) -> None:
         if not self._started:
             return
+        self._started = False
         if self.discovery:
             self.discovery.stop()
-        self.peer_manager.stop()
+            self.discovery = None
+        if self.peer_manager:
+            self.peer_manager.stop()
         with self._lock:
-            for handle in self._incoming_handles.values():
-                try:
-                    handle.close()
-                except Exception:
-                    pass
-            self._incoming_handles.clear()
-            self._connections.clear()
-        self._started = False
+            readers = list(self._readers)
+        deadline = time.monotonic() + 2
+        for reader in readers:
+            reader.join(timeout=max(0, deadline - time.monotonic()))
+        self._files.wait_for_senders()
 
     def is_healthy(self) -> bool:
-        return self._started and self.peer_manager.listener._thread is not None
+        return bool(self._started and self.peer_manager and self.peer_manager.listener.running)
 
     def _publish(self, event_type: str, payload: dict[str, Any], peer_id: str | None = None) -> None:
-        try:
-            self.runtime.publish(event_type, payload, peer_id=peer_id)
-        except Exception:
-            pass
+        self.runtime.publish(event_type, payload, peer_id=peer_id)
 
     def _on_error(self, exc: Exception) -> None:
-        self._publish("network.error", {"error": str(exc)})
+        self._last_error = str(exc) if isinstance(exc, HandshakeError) else "A peer connection could not be established"
+        self._publish("connection.failed", {"reason": self._last_error})
 
     def _on_discovered(self, announcement: DiscoveryAnnouncement) -> None:
-        record = {
-            "peer_id": announcement.peer_id,
-            "display_name": announcement.display_name,
-            "host": announcement.host,
-            "port": announcement.port,
-            "fingerprint": announcement.fingerprint,
-            "last_seen": utc_now(),
-            "status": "connected" if announcement.peer_id in self._connections else "discovered",
-            "trusted": False,
-        }
-        with self._lock:
-            previous = self._records.get(announcement.peer_id, {})
-            if previous.get("trusted") and previous.get("fingerprint") != announcement.fingerprint:
-                record["status"] = "trust_error"
-                self._publish("peer.fingerprint_changed", {"previous": previous.get("fingerprint"), "current": announcement.fingerprint}, announcement.peer_id)
-            record["trusted"] = bool(previous.get("trusted"))
-            self._records[announcement.peer_id] = {**previous, **record}
-        self.runtime.db.upsert_peer(record)
+        try:
+            with self._lock:
+                previous = self._records.get(announcement.peer_id, {})
+                if previous.get("trusted") and previous.get("fingerprint") != announcement.fingerprint:
+                    return
+                self._last_seen[announcement.peer_id] = time.monotonic()
+                self._discovered_addresses[announcement.peer_id] = (announcement.host, announcement.port)
+                if announcement.peer_id in self._connections or previous.get("status") in _SAVED_STATES:
+                    return
+                host, port = (previous["host"], previous["port"]) if previous.get("trusted") else (announcement.host, announcement.port)
+                record = {**previous, "peer_id": announcement.peer_id, "display_name": announcement.display_name,
+                          "host": host, "port": port, "fingerprint": announcement.fingerprint,
+                          "last_seen": utc_now(), "status": "discovered", "source": "discovery"}
+                self.runtime.db.upsert_peer(record)
+                self._records[announcement.peer_id] = record
+            if previous.get("status") != "discovered":
+                self._publish("peer.discovered", {}, announcement.peer_id)
+        finally:
+            self.runtime.db.close()
 
     def _on_connected(self, connection: PeerConnection) -> None:
         peer = connection.peer
-        previous = self._records.get(peer.peer_id, {})
-        if previous.get("trusted") and previous.get("fingerprint") != peer.fingerprint:
-            self.runtime.db.upsert_peer({**previous, "status": "trust_error", "last_seen": utc_now()})
-            self._publish("peer.fingerprint_changed", {"previous": previous.get("fingerprint"), "current": peer.fingerprint}, peer.peer_id)
-            connection.close()
-            return
-        record = {
-            "peer_id": peer.peer_id,
-            "display_name": peer.display_name,
-            "host": connection.session.remote_address[0],
-            "port": connection.session.remote_address[1],
-            "fingerprint": peer.fingerprint,
-            "last_seen": utc_now(),
-            "status": "connected" if connection.trusted else "pending_trust",
-            "trusted": connection.trusted or bool(previous.get("trusted")),
-        }
+        host, port = connection.session.remote_address[:2]
         with self._lock:
+            if self.peer_manager is None or not self.peer_manager.is_current(connection):
+                return
+            previous = self._records.get(peer.peer_id, {})
+            pinned = self._known_pin(peer.peer_id, host, port)
+            if pinned is not None and pinned["fingerprint"] != peer.fingerprint:
+                self._fingerprint_changed(pinned, peer.fingerprint)
+                raise FingerprintMismatch(peer.peer_id, peer.fingerprint)
+            if connection.trusted:
+                self.peer_manager.trust_peer(peer.peer_id)
+            record = {**previous, "peer_id": peer.peer_id, "display_name": peer.display_name, "host": host, "port": port,
+                      "fingerprint": peer.fingerprint, "certificate_fingerprint": peer.certificate_fingerprint,
+                      "last_seen": utc_now(), "status": "waiting_for_peer" if connection.trusted else "pending_trust",
+                      "trusted": connection.trusted, "source": previous.get("source", "connection")}
             self._connections[peer.peer_id] = connection
-            self._records[peer.peer_id] = {**self._records.get(peer.peer_id, {}), **record}
+            self._records[peer.peer_id] = record
+            self.runtime.db.upsert_peer(record)
+            if connection.trusted:
+                self.runtime.db.set_peer_trust(peer.peer_id, True)
+            elapsed = time.monotonic() - connection.started_at
+            started_at = (datetime.now(timezone.utc) - timedelta(seconds=elapsed)).isoformat(timespec="milliseconds")
+            self._session_ids[connection] = self.runtime.db.create_session(
+                {"peer_id": peer.peer_id, "direction": "inbound" if connection.inbound else "outbound",
+                 "state": "waiting_for_peer" if connection.trusted else "pending_trust", "started_at": started_at})
+            self._publish("peer.awaiting_trust", {"local_confirmation_required": not connection.trusted}, peer.peer_id)
+            if connection.trusted:
+                self._announce_trust(connection)
+            reader = threading.Thread(target=self._reader_loop, args=(connection,), name="zeroconnect-reader", daemon=True)
+            self._readers.add(reader)
+            reader.start()
+
+    def _known_pin(self, peer_id: str | None, host: str, port: int) -> dict[str, Any] | None:
+        record = self._records.get(peer_id or "")
+        if record and record.get("trusted"):
+            return record
+        return next((item for item in self._records.values() if item.get("trusted") and (item.get("host"), item.get("port")) == (host, port)), None)
+
+    def _fingerprint_changed(self, record: dict[str, Any], fingerprint: str) -> None:
+        record["status"] = "trust_error"
+        record["presented_fingerprint"] = fingerprint
         self.runtime.db.upsert_peer(record)
-        self._publish("peer.connected", record, peer.peer_id)
-        thread = threading.Thread(target=self._reader_loop, args=(connection,), name=f"zeroconnect-reader-{peer.peer_id}", daemon=True)
-        thread.start()
+        self._publish("peer.fingerprint_changed", {"expected": record["fingerprint"], "presented": fingerprint}, record["peer_id"])
+
+    def _announce_trust(self, connection: PeerConnection) -> None:
+        if not connection.announced_trust:
+            connection.session.send("ready")
+            connection.announced_trust = True
+        self._activate(connection)
+
+    def _activate(self, connection: PeerConnection) -> None:
+        if connection.connected or not (connection.announced_trust and connection.remote_trusted):
+            return
+        peer_id = connection.peer.peer_id
+        self._records[peer_id]["status"] = "connected"
+        self.runtime.db.upsert_peer(self._records[peer_id])
+        connected_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        self.runtime.db.update_session(self._session_ids[connection], state="active", connected_at=connected_at)
+        connection.ready.set()
+        self._publish("peer.connected", {"handshake_ms": round((time.monotonic() - connection.started_at) * 1000)}, peer_id)
 
     def _on_disconnected(self, connection: PeerConnection) -> None:
         peer_id = connection.peer.peer_id
         with self._lock:
-            self._connections.pop(peer_id, None)
-            if peer_id in self._records:
-                self._records[peer_id]["status"] = "offline"
-                self.runtime.db.upsert_peer(self._records[peer_id])
-        self._publish("peer.disconnected", {}, peer_id)
+            session_id = self._session_ids.pop(connection, None)
+            if session_id:
+                ended_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                self.runtime.db.update_session(session_id, state="disconnected", ended_at=ended_at)
+            if self._connections.get(peer_id) is connection:
+                del self._connections[peer_id]
+                if self._records[peer_id]["status"] not in _SAVED_STATES:
+                    self._records[peer_id]["status"] = "offline"
+                    self.runtime.db.upsert_peer(self._records[peer_id])
+        self._files.disconnect(connection)
+        if session_id:
+            self._publish("peer.disconnected", {}, peer_id)
 
     def _reader_loop(self, connection: PeerConnection) -> None:
         peer_id = connection.peer.peer_id
+        last_packet = last_ping = time.monotonic()
         try:
             while not connection.session.closed:
-                message_type, payload, body = connection.session.receive()
-                self._handle_packet(peer_id, connection, message_type, payload, body)
-        except (ConnectionError, OSError, TimeoutError, ValueError) as exc:
-            if not connection.session.closed:
-                self._publish("peer.reader_stopped", {"error": str(exc)}, peer_id)
+                now = time.monotonic()
+                if not connection.connected and now - connection.started_at > _TRUST_TIMEOUT:
+                    self._publish("connection.failed", {"reason": "Fingerprint confirmation timed out"}, peer_id)
+                    break
+                if connection.connected:
+                    self._files.maintain(connection)
+                    if now - last_packet > _IDLE_TIMEOUT:
+                        break
+                    if now - last_packet > _KEEPALIVE_INTERVAL and now - last_ping > _KEEPALIVE_INTERVAL:
+                        connection.session.send("ping")
+                        last_ping = now
+                try:
+                    message_type, payload, body = connection.session.receive()
+                except IdleTimeout:
+                    continue
+                last_packet = time.monotonic()
+                if message_type == "goodbye":
+                    break
+                if message_type == "ready":
+                    with self._lock:
+                        if self._connections.get(peer_id) is not connection:
+                            break
+                        connection.remote_trusted = True
+                        self._activate(connection)
+                    continue
+                if not connection.connected:
+                    raise HandshakeError("Peer sent data before both fingerprints were confirmed")
+                if message_type == "ping":
+                    connection.session.send("pong")
+                elif message_type != "pong":
+                    self._handle_packet(connection, message_type, payload, body)
+        except (OSError, ValueError) as exc:
+            if not connection.session.closed and isinstance(exc, (HandshakeError, ValueError)):
+                self._publish("connection.protocol_error", {"reason": str(exc)}, peer_id)
+        except sqlite3.Error:
+            self._last_error = "Local records were unavailable during a connection"
+            self.runtime.logger.warning("connection.storage_error")
         finally:
-            self._on_disconnected(connection)
+            try:
+                if self.peer_manager:
+                    self.peer_manager.disconnect(peer_id, connection)
+            finally:
+                self.runtime.db.close()
+                with self._lock:
+                    self._readers.discard(threading.current_thread())
 
-    def _handle_packet(self, peer_id: str, connection: PeerConnection, message_type: str, payload: dict[str, Any], body: bytes) -> None:
-        if message_type in {"chat", "message"}:
-            text = payload.get("text", payload.get("body"))
-            if not isinstance(text, str) or not text.strip() or len(text) > 4096:
-                raise ValueError("invalid message")
-            self.runtime.db.insert_message({"peer_id": peer_id, "direction": "incoming", "body": text, "status": "received"})
-            self._publish("message.received", {"body": text}, peer_id)
+    def _handle_packet(self, connection: PeerConnection, message_type: str, payload: dict[str, Any], body: bytes) -> None:
+        with self._lock:
+            if self._connections.get(connection.peer.peer_id) is not connection:
+                return
+            session_id = self._session_ids[connection]
+        if message_type == "chat":
+            self.runtime.db.insert_message({"peer_id": connection.peer.peer_id, "direction": "incoming", "session_id": session_id,
+                                            "body": payload["text"], "status": "received"})
+            self._publish("message.received", {}, connection.peer.peer_id)
             return
-        if message_type == "file_offer":
-            transfer_id = str(payload.get("transfer_id", ""))
-            filename = str(payload.get("filename", ""))
-            size = int(payload.get("size", -1))
-            digest = str(payload.get("sha256", ""))
-            if not transfer_id or not filename or size < 0 or size > self.config.max_file_size_bytes or len(digest) != 64:
-                raise ValueError("invalid file offer")
-            self._incoming[transfer_id] = {"transfer_id": transfer_id, "peer_id": peer_id, "filename": filename, "size": size, "sha256": digest, "status": "pending", "connection": connection}
-            self.runtime.db.create_transfer({"transfer_id": transfer_id, "peer_id": peer_id, "direction": "incoming", "filename": filename, "size": size, "sha256": digest, "status": "pending"})
-            self._publish("transfer.requested", {"transfer_id": transfer_id, "filename": filename, "size": size}, peer_id)
-            return
-        if message_type == "file_accept":
-            transfer_id = str(payload.get("transfer_id", ""))
-            transfer = self._outgoing.get(transfer_id)
-            if transfer:
-                transfer["status"] = "transferring"
-                self.runtime.db.update_transfer(transfer_id, status="transferring")
-                threading.Thread(target=self._send_file_chunks, args=(transfer,), name=f"zeroconnect-transfer-{transfer_id}", daemon=True).start()
-            return
-        if message_type == "file_reject":
-            transfer_id = str(payload.get("transfer_id", ""))
-            if transfer_id in self._outgoing:
-                self.runtime.db.update_transfer(transfer_id, status="rejected", completed_at=utc_now())
-                self._publish("transfer.rejected", {"transfer_id": transfer_id}, peer_id)
-            return
-        if message_type == "file_chunk":
-            self._receive_chunk(peer_id, payload, body)
-            return
-        if message_type == "file_complete":
-            self._complete_incoming(peer_id, payload)
-            return
-        if message_type == "file_complete_ack":
-            transfer_id = str(payload.get("transfer_id", ""))
-            transfer = self._outgoing.get(transfer_id, {})
-            elapsed = max(0.001, time.monotonic() - float(transfer.get("started_monotonic", time.monotonic())))
-            size = int(transfer.get("size", 0))
-            self.runtime.db.update_transfer(transfer_id, status="completed", completed_at=utc_now(), average_bps=size / elapsed)
-            self._publish("transfer.completed", {"transfer_id": transfer_id}, peer_id)
-            return
-        raise ValueError("unsupported packet type")
+        self._files.handle(connection, message_type, payload, body, session_id)
 
     def list_peers(self) -> list[dict[str, Any]]:
         with self._lock:
-            records = list(self._records.values())
-        if not records:
-            return self.runtime.db.list_peers()
-        return sorted(records, key=lambda row: row.get("display_name", row.get("peer_id", "")))
+            for record in self._records.values():
+                if record["status"] == "discovered" and time.monotonic() - self._last_seen.get(record["peer_id"], 0) > DISCOVERY_LIFETIME:
+                    record["status"] = "offline"
+                    self._last_seen.pop(record["peer_id"], None)
+                    self._discovered_addresses.pop(record["peer_id"], None)
+                    self.runtime.db.upsert_peer(record)
+            return sorted((dict(row) for row in self._records.values()), key=lambda row: row["display_name"].casefold())
 
     def list_sessions(self, limit: int = 100) -> list[dict[str, Any]]:
         return self.runtime.db.list_sessions(limit)
@@ -233,171 +281,123 @@ class NetworkService:
         return self.runtime.db.list_transfers(limit)
 
     def pending_transfers(self) -> list[dict[str, Any]]:
-        return [row for row in self.runtime.db.list_transfers() if row.get("status") == "pending"]
+        return [row for row in self.runtime.db.list_transfers() if row["status"] == "pending" and row["direction"] == "incoming"]
 
     def status_snapshot(self) -> dict[str, Any]:
-        return {"connected_peers": len(self._connections), "active_sessions": len(self._connections), "peer_id": self.identity.peer_id, "identity_fingerprint": self.identity.fingerprint, "listen_port": self.peer_manager.port}
+        manager = self.peer_manager.status_snapshot() if self.peer_manager else {"running": False, "port": self.config.tcp_port, "connected_peers": 0, "last_error": None}
+        return {**manager, "active_sessions": manager["connected_peers"], "peer_id": self.identity.peer_id if self.identity else None,
+                "identity_fingerprint": self.identity.fingerprint if self.identity else None,
+                "certificate_fingerprint": self.identity.certificate_fingerprint if self.identity else None,
+                "listen_port": manager["port"], "last_error": self._last_error or manager["last_error"]}
 
     def diagnostics(self) -> dict[str, Any]:
-        return {"peer_id": self.identity.peer_id, "fingerprint": self.identity.fingerprint, "listen_port": self.peer_manager.port, "discovery_port": self.config.discovery_port, "discovery_error": self.discovery.last_error if self.discovery else None, "connected_peers": len(self._connections)}
+        discovery_error = self.discovery.last_error if self.discovery else None
+        return {**self.status_snapshot(), "fingerprint": self.identity.fingerprint if self.identity else None, "discovery_port": self.config.discovery_port,
+                "discovery_error": discovery_error, "discovery_running": bool(self.discovery and self.discovery.running),
+                "discovery_hint": "If the LAN blocks discovery traffic, use the peer’s numeric IP address and TCP port. A network that isolates clients also blocks manual connections."}
 
-    def connect_peer(self, peer: dict[str, Any] | str) -> Any:
-        record = peer if isinstance(peer, dict) else next((row for row in self.list_peers() if row.get("peer_id") == peer), None)
-        if not record:
-            return False
-        return self.connect_manual(str(record.get("host")), int(record.get("port", self.config.tcp_port)), str(record.get("fingerprint")) or None)
+    def connect_peer(self, peer: dict[str, Any] | str) -> PeerConnection:
+        peer_id = peer.get("peer_id") if isinstance(peer, dict) else peer
+        with self._lock:
+            record = self._records.get(peer_id)
+            if not record:
+                raise ValueError("Unknown peer")
+            observed = self._discovered_addresses.get(peer_id)
+            if observed and time.monotonic() - self._last_seen[peer_id] <= DISCOVERY_LIFETIME:
+                host, port = observed
+            else:
+                host, port = record["host"], record["port"]
+        return self._connect(host, port, peer_id, None)
 
-    def connect_manual(self, host: str, port: int | None = None, expected_fingerprint: str | None = None) -> Any:
-        connection = self.peer_manager.connect(host, int(port or self.config.tcp_port), expected_fingerprint=expected_fingerprint, allow_unknown=True)
-        return connection
+    def connect_manual(self, host: str, port: int | None = None, expected_fingerprint: str | None = None) -> PeerConnection:
+        if port is None:
+            peer_id, host, port = parse_connection_code(host, self.config.tcp_port)
+        else:
+            host, port = validate_address(host.strip(), port)
+            peer_id = None
+        return self._connect(host, port, peer_id, expected_fingerprint)
+
+    def _connect(self, host: str, port: int, peer_id: str | None, typed_pin: str | None) -> PeerConnection:
+        typed_pin = typed_pin.strip().lower() if isinstance(typed_pin, str) and typed_pin.strip() else None
+        if typed_pin and not valid_fingerprint(typed_pin):
+            raise ValueError("Enter a fingerprint as 64 hexadecimal characters")
+        with self._lock:
+            saved_pin = self._known_pin(peer_id, host, port)
+            if saved_pin and typed_pin and typed_pin != saved_pin["fingerprint"]:
+                raise ValueError("The supplied fingerprint conflicts with the saved fingerprint")
+            expected = saved_pin["fingerprint"] if saved_pin else typed_pin
+        try:
+            if self.peer_manager is None or not self._started:
+                raise ConnectionError("Networking is offline")
+            self._publish("connection.requested", {}, peer_id)
+            return self.peer_manager.connect(host, port, expected_peer_id=peer_id, expected_fingerprint=expected, confirm_pin=typed_pin is not None)
+        except FingerprintMismatch as exc:
+            with self._lock:
+                if saved_pin:
+                    self._fingerprint_changed(saved_pin, exc.fingerprint)
+            self._on_error(exc)
+            raise
+        except (OSError, ValueError) as exc:
+            self._on_error(exc)
+            raise
 
     def disconnect_peer(self, peer_id: str) -> None:
-        self.peer_manager.disconnect(peer_id)
+        if self.peer_manager:
+            self.peer_manager.disconnect(peer_id)
 
     def trust_peer(self, peer_id: str) -> bool:
-        trusted = self.peer_manager.trust_peer(peer_id)
-        if trusted:
-            with self._lock:
-                if peer_id in self._records:
-                    self._records[peer_id]["trusted"] = True
-                    self._records[peer_id]["status"] = "connected"
-                    self.runtime.db.set_peer_trust(peer_id, True)
-            self._publish("peer.trusted", {}, peer_id)
-        return trusted
+        with self._lock:
+            connection = self._connections.get(peer_id)
+            if not connection or not self.peer_manager or not self.peer_manager.trust_peer(peer_id):
+                return False
+            record = self._records[peer_id]
+            record["trusted"] = True
+            if not connection.connected:
+                record["status"] = "waiting_for_peer"
+                self.runtime.db.update_session(self._session_ids[connection], state="waiting_for_peer")
+            self.runtime.db.set_peer_trust(peer_id, True)
+            self.runtime.db.upsert_peer(record)
+            self._announce_trust(connection)
+        self._publish("peer.trusted", {}, peer_id)
+        return True
 
     def reject_peer(self, peer_id: str) -> None:
-        self.peer_manager.reject_peer(peer_id)
+        with self._lock:
+            record = self._records.get(peer_id)
+            if not record:
+                return
+            record.update(status="rejected", trusted=False)
+            self.runtime.db.set_peer_trust(peer_id, False)
+            self.runtime.db.upsert_peer(record)
+            if self.peer_manager:
+                self.peer_manager.forget_fingerprint(record["fingerprint"])
+            connection = self._connections.get(peer_id)
+        if connection and self.peer_manager:
+            self.peer_manager.disconnect(peer_id, connection)
+        self._publish("peer.rejected", {}, peer_id)
+
+    def _connection_for(self, peer_id: str) -> tuple[PeerConnection, str]:
+        with self._lock:
+            connection = self._connections.get(peer_id)
+            if not connection:
+                raise ConnectionError("Peer is not connected")
+            return connection, self._session_ids[connection]
 
     def send_message(self, peer_id: str, body: str) -> dict[str, Any]:
-        if not body or len(body) > 4096:
-            raise ValueError("message is empty or too large")
-        connection = self._connections.get(peer_id)
-        if not connection:
-            raise ConnectionError("peer is not connected")
+        validate_message("chat", {"text": body})
+        connection, session_id = self._connection_for(peer_id)
         connection.send("chat", {"text": body})
-        record = {"peer_id": peer_id, "direction": "outgoing", "body": body, "status": "sent"}
+        record = {"peer_id": peer_id, "session_id": session_id, "direction": "outgoing", "body": body, "status": "sent"}
         self.runtime.db.insert_message(record)
-        self._publish("message.sent", {"body": body}, peer_id)
+        self._publish("message.sent", {}, peer_id)
         return record
 
     def offer_file(self, peer_id: str, path: str | os.PathLike[str]) -> dict[str, Any]:
-        connection = self._connections.get(peer_id)
-        if not connection:
-            raise ConnectionError("peer is not connected")
-        source = Path(path).expanduser().resolve()
-        if not source.is_file():
-            raise FileNotFoundError(source)
-        size = source.stat().st_size
-        if size > self.config.max_file_size_bytes:
-            raise ValueError("file exceeds configured limit")
-        digest = _sha256(source)
-        transfer_id = uuid.uuid4().hex
-        record = {"transfer_id": transfer_id, "peer_id": peer_id, "direction": "outgoing", "filename": source.name, "size": size, "sha256": digest, "status": "awaiting_acceptance", "started_at": utc_now()}
-        self._outgoing[transfer_id] = {**record, "path": source, "connection": connection, "started_monotonic": time.monotonic()}
-        self.runtime.db.create_transfer(record)
-        connection.send("file_offer", {"transfer_id": transfer_id, "filename": source.name, "size": size, "sha256": digest})
-        self._publish("transfer.offered", {"transfer_id": transfer_id, "filename": source.name, "size": size}, peer_id)
-        return record
+        connection, session_id = self._connection_for(peer_id)
+        return self._files.offer(connection, path, session_id)
 
     def accept_transfer(self, transfer_id: str, destination: str | os.PathLike[str] | None = None) -> None:
-        transfer = self._incoming.get(transfer_id)
-        if not transfer:
-            raise KeyError("unknown transfer")
-        base = Path(destination).expanduser() if destination else self.config.download_dir
-        base.mkdir(parents=True, exist_ok=True)
-        safe_name = _safe_filename(transfer["filename"])
-        target = _unique_path(base / safe_name)
-        partial = target.with_name(target.name + ".part")
-        handle = partial.open("wb")
-        transfer.update({"status": "transferring", "target": target, "partial": partial, "handle": handle, "received": 0, "digest": hashlib.sha256(), "started_monotonic": time.monotonic()})
-        self._incoming_handles[transfer_id] = handle
-        self.runtime.db.update_transfer(transfer_id, status="transferring", stored_path=str(target))
-        transfer["connection"].send("file_accept", {"transfer_id": transfer_id})
+        self._files.accept(transfer_id, destination)
 
     def reject_transfer(self, transfer_id: str) -> None:
-        transfer = self._incoming.pop(transfer_id, None)
-        if not transfer:
-            raise KeyError("unknown transfer")
-        self.runtime.db.update_transfer(transfer_id, status="rejected", completed_at=utc_now())
-        transfer["connection"].send("file_reject", {"transfer_id": transfer_id})
-
-    def _send_file_chunks(self, transfer: dict[str, Any]) -> None:
-        source: Path = transfer["path"]
-        connection: PeerConnection = transfer["connection"]
-        transfer_id = transfer["transfer_id"]
-        sent = 0
-        try:
-            with source.open("rb") as handle:
-                while chunk := handle.read(_CHUNK_SIZE):
-                    connection.send("file_chunk", {"transfer_id": transfer_id, "offset": sent}, chunk)
-                    sent += len(chunk)
-            connection.send("file_complete", {"transfer_id": transfer_id, "size": sent, "sha256": transfer["sha256"]})
-            elapsed = max(0.001, time.monotonic() - float(transfer.get("started_monotonic", time.monotonic())))
-            self.runtime.db.update_transfer(transfer_id, bytes_transferred=sent, average_bps=sent / elapsed)
-        except Exception as exc:
-            self.runtime.db.update_transfer(transfer_id, status="failed", error=str(exc), completed_at=utc_now())
-            self._publish("transfer.failed", {"transfer_id": transfer_id, "error": str(exc)}, transfer["peer_id"])
-
-    def _receive_chunk(self, peer_id: str, payload: dict[str, Any], body: bytes) -> None:
-        transfer_id = str(payload.get("transfer_id", ""))
-        transfer = self._incoming.get(transfer_id)
-        if not transfer or transfer.get("status") != "transferring":
-            raise ValueError("unexpected file chunk")
-        expected_offset = int(transfer["received"])
-        if int(payload.get("offset", -1)) != expected_offset:
-            raise ValueError("unexpected file offset")
-        if transfer["received"] + len(body) > transfer["size"]:
-            raise ValueError("file exceeds offered size")
-        transfer["handle"].write(body)
-        transfer["digest"].update(body)
-        transfer["received"] += len(body)
-        self.runtime.db.update_transfer(transfer_id, bytes_transferred=transfer["received"])
-
-    def _complete_incoming(self, peer_id: str, payload: dict[str, Any]) -> None:
-        transfer_id = str(payload.get("transfer_id", ""))
-        transfer = self._incoming.get(transfer_id)
-        if not transfer or transfer.get("status") != "transferring":
-            raise ValueError("unexpected file completion")
-        handle = transfer["handle"]
-        handle.close()
-        actual = transfer["digest"].hexdigest()
-        valid = transfer["received"] == transfer["size"] and actual == transfer["sha256"] == payload.get("sha256")
-        if valid:
-            transfer["partial"].replace(transfer["target"])
-            status = "completed"
-            error = None
-        else:
-            try:
-                transfer["partial"].unlink(missing_ok=True)
-            except OSError:
-                pass
-            status = "failed"
-            error = "SHA-256 verification failed"
-        elapsed = max(0.001, time.monotonic() - float(transfer.get("started_monotonic", time.monotonic())))
-        self.runtime.db.update_transfer(transfer_id, status=status, sha256=actual, completed_at=utc_now(), error=error, average_bps=transfer["received"] / elapsed)
-        if valid:
-            transfer["connection"].send("file_complete_ack", {"transfer_id": transfer_id})
-        self._publish("transfer.completed" if valid else "transfer.failed", {"transfer_id": transfer_id, "sha256": actual, "error": error}, peer_id)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _safe_filename(name: str) -> str:
-    cleaned = _SAFE_NAME.sub("_", Path(name).name).strip(" .")
-    return cleaned or "received_file"
-
-
-def _unique_path(path: Path) -> Path:
-    if not path.exists():
-        return path
-    for index in range(1, 10000):
-        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
-        if not candidate.exists():
-            return candidate
-    raise FileExistsError(path)
+        self._files.reject(transfer_id)

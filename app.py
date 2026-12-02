@@ -1,91 +1,103 @@
-"""ZeroConnect Streamlit entry point."""
+"""Loopback Streamlit workspace for the local peer runtime."""
 
 from __future__ import annotations
 
 import atexit
+import sqlite3
+from functools import partial
+from typing import TYPE_CHECKING
 
 import streamlit as st
 
-from zeroconnect.ui import analytics, messages, overview, peers, settings, transfers
-from zeroconnect.ui.common import status_html
+from zeroconnect.ui import activity, analytics, diagnostics, messages, overview, peers, settings, transfers
+from zeroconnect.ui.common import monitor_jobs, status_html, text
 from zeroconnect.ui.theme import apply_theme, brand
 
-
-st.set_page_config(
-    page_title="ZeroConnect",
-    page_icon="Z",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-apply_theme()
+if TYPE_CHECKING:
+    from zeroconnect.runtime import Runtime
 
 
-@st.cache_resource(show_spinner=False)
-def get_runtime():
-    """Create exactly one background runtime per Streamlit process."""
+PAGES = {
+    "Workspace": (
+        ("overview", "Overview", "dashboard", overview.render),
+        ("peers", "Peers", "devices", peers.render),
+        ("messages", "Messages", "chat_bubble", messages.render),
+        ("transfers", "File Transfers", "swap_vert", transfers.render),
+    ),
+    "Operations": (
+        ("analytics", "Analytics", "monitoring", analytics.render),
+        ("activity", "Activity", "history", activity.render),
+        ("diagnostics", "Diagnostics", "network_check", diagnostics.render),
+        ("settings", "Settings", "settings", settings.render),
+    ),
+}
+
+
+@st.cache_resource(show_spinner="Starting peer services…")
+def get_runtime() -> Runtime:
+    """Reuse one peer runtime across browser sessions and reruns."""
     from zeroconnect.runtime import create_runtime
 
     runtime = create_runtime()
     runtime.start()
-    atexit.register(_stop_runtime, runtime)
+    atexit.register(runtime.stop)
     return runtime
 
 
-def _stop_runtime(runtime) -> None:
-    for method in ("stop", "shutdown", "close"):
-        callback = getattr(runtime, method, None)
-        if callable(callback):
-            try:
-                callback()
-            except Exception:
-                pass
-            return
-
-
 def main() -> None:
+    st.set_page_config(page_title="ZeroConnect", layout="wide", initial_sidebar_state="auto")
+    apply_theme()
     try:
         runtime = get_runtime()
-    except Exception as exc:
-        st.error("ZeroConnect could not start its local runtime.")
-        st.code(str(exc))
-        st.info("Install the dependencies from requirements.txt, then restart Streamlit.")
+    except (OSError, ValueError, RuntimeError, TypeError, sqlite3.Error) as error:
+        st.title("ZeroConnect could not start")
+        st.error("Local storage is unavailable." if isinstance(error, sqlite3.Error) else str(error))
+        st.info("Check the peer port and local storage settings before restarting Streamlit.")
         return
 
+    @st.fragment(run_every="2s")
+    def live_page(render) -> None:
+        try:
+            monitor_jobs(runtime)
+            render(runtime)
+        except sqlite3.Error:
+            st.error("Local records are temporarily unavailable. Check Diagnostics if this persists.")
+
+    @st.fragment(run_every="4s")
+    def sidebar_status() -> None:
+        snapshot = runtime.status_snapshot()
+        state = "Listener ready" if snapshot.get("healthy") else "Listener unavailable"
+        st.html(f'<div class="zc-sidebar-device">{text(snapshot.get("display_name", "This device"))}</div>')
+        st.html(status_html(state, "success" if snapshot.get("healthy") else "danger"))
+
+    groups = {
+        group: [
+            st.Page(
+                partial(live_page, render),
+                title=title,
+                icon=f":material/{icon}:",
+                url_path=slug,
+                default=slug == "overview",
+            )
+            for slug, title, icon, render in routes
+        ]
+        for group, routes in PAGES.items()
+    }
+    page = st.navigation(groups, position="hidden")
+    st.session_state["zc_routes"] = {
+        slug: item
+        for group, routes in PAGES.items()
+        for (slug, *_), item in zip(routes, groups[group])
+    }
     with st.sidebar:
         brand()
-        navigation = {
-            "⌂  Overview": "Overview",
-            "◉  Peers": "Peers",
-            "□  Messages": "Messages",
-            "↕  File transfers": "File Transfers",
-            "⌁  Analytics": "Analytics",
-            "⚙  Settings": "Settings",
-        }
-        selected = st.radio(
-            "Workspace",
-            list(navigation),
-            label_visibility="collapsed",
-        )
-        page = navigation[selected]
-        st.divider()
-        healthy = getattr(runtime, "is_healthy", lambda: True)()
-        snapshot = getattr(runtime, "status_snapshot", lambda: {})() or {}
-        st.markdown("<div class='zc-sidebar-label'>Runtime</div>", unsafe_allow_html=True)
-        st.markdown(status_html("Operational" if healthy else "Attention required", "success" if healthy else "danger"), unsafe_allow_html=True)
-        st.markdown(f"<div class='zc-sidebar-foot'>{snapshot.get('display_name', 'Local device')}<br>Port {snapshot.get('listen_port', snapshot.get('tcp_port', '—'))} · Local-first collaboration</div>", unsafe_allow_html=True)
-
-    if page == "Overview":
-        overview.render(runtime)
-    elif page == "Peers":
-        peers.render(runtime)
-    elif page == "Messages":
-        messages.render(runtime)
-    elif page == "File Transfers":
-        transfers.render(runtime)
-    elif page == "Analytics":
-        analytics.render(runtime)
-    else:
-        settings.render(runtime)
+        for group, pages in groups.items():
+            st.html(f'<div class="zc-nav-title">{group}</div>')
+            for item in pages:
+                st.page_link(item, width="stretch")
+        with st.container(key="zc_sidebar_status"):
+            sidebar_status()
+    page.run()
 
 
 if __name__ == "__main__":

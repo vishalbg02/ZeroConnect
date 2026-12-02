@@ -7,6 +7,8 @@ env/
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite3-*
+*.sqlite3.lock
 *.pem
 identity.json
 data/

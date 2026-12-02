@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import ssl
-import secrets
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -27,6 +26,10 @@ def certificate_fingerprint(certificate_der: bytes) -> str:
     return hashlib.sha256(certificate_der).hexdigest()
 
 
+def peer_id_for_fingerprint(fingerprint: str) -> str:
+    return "zc-" + fingerprint[:12]
+
+
 @dataclass(frozen=True)
 class PeerIdentity:
     peer_id: str
@@ -37,6 +40,7 @@ class PeerIdentity:
     certificate_der: bytes
     key_path: Path
     certificate_path: Path
+    key_password: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def public_key_bytes(self) -> bytes:
@@ -55,7 +59,8 @@ class PeerIdentity:
     def build_server_context(self) -> ssl.SSLContext:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         _configure_tls_context(context)
-        context.load_cert_chain(str(self.certificate_path), str(self.key_path))
+        context.num_tickets = 0
+        context.load_cert_chain(str(self.certificate_path), str(self.key_path), password=self.key_password)
         return context
 
     def build_client_context(self) -> ssl.SSLContext:
@@ -63,15 +68,15 @@ class PeerIdentity:
         _configure_tls_context(context)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        context.load_cert_chain(str(self.certificate_path), str(self.key_path))
         return context
 
 
 def _configure_tls_context(context: ssl.SSLContext) -> None:
+    from .handshake import ALPN_PROTOCOL
+
     context.minimum_version = ssl.TLSVersion.TLSv1_3
-    if hasattr(context, "maximum_version"):
-        context.maximum_version = ssl.TLSVersion.TLSv1_3
-    context.set_alpn_protocols(["zeroconnect/1"])
+    context.maximum_version = ssl.TLSVersion.TLSv1_3
+    context.set_alpn_protocols([ALPN_PROTOCOL])
     context.options |= ssl.OP_NO_COMPRESSION
 
 
@@ -84,35 +89,44 @@ class IdentityStore:
         self.passphrase = passphrase.encode("utf-8") if passphrase else None
         self.key_path = self.directory / "identity-key.pem"
         self.certificate_path = self.directory / "identity-cert.pem"
-        self.metadata_path = self.directory / "identity.json"
 
     def load_or_create(self) -> PeerIdentity:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        if self.key_path.exists() and self.certificate_path.exists() and self.metadata_path.exists():
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.key_path.exists():
             return self._load()
+        if self.certificate_path.exists():
+            raise ValueError("The private key for the existing identity certificate is missing")
         return self._create()
 
     def _load(self) -> PeerIdentity:
+        if os.name != "nt":
+            self.key_path.chmod(0o600)
         key = serialization.load_pem_private_key(
             self.key_path.read_bytes(), password=self.passphrase
         )
         if not isinstance(key, ed25519.Ed25519PrivateKey):
             raise ValueError("Stored identity key is not Ed25519")
+        public_raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        fingerprint = public_key_fingerprint(public_raw)
+        peer_id = peer_id_for_fingerprint(fingerprint)
+        if not self.certificate_path.exists():
+            self._write_certificate(key, peer_id)
         certificate_pem = self.certificate_path.read_bytes()
         certificate = x509.load_pem_x509_certificate(certificate_pem)
+        if certificate.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
+            raise ValueError("Stored certificate does not match the identity key")
         certificate_der = certificate.public_bytes(serialization.Encoding.DER)
-        public_raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
-        peer_id = str(metadata.get("peer_id") or ("zc-" + public_key_fingerprint(public_raw)[:12]))
-        display_name = str(metadata.get("display_name") or self.display_name)
-        fingerprint = public_key_fingerprint(public_raw)
-        return PeerIdentity(peer_id, display_name, fingerprint, key, certificate_pem, certificate_der, self.key_path, self.certificate_path)
+        return PeerIdentity(peer_id, self.display_name, fingerprint, key, certificate_pem, certificate_der,
+                            self.key_path, self.certificate_path, self.passphrase)
 
     def _create(self) -> PeerIdentity:
         key = ed25519.Ed25519PrivateKey.generate()
-        public_raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        fingerprint = public_key_fingerprint(public_raw)
-        peer_id = "zc-" + fingerprint[:12]
+        encryption = serialization.BestAvailableEncryption(self.passphrase) if self.passphrase else serialization.NoEncryption()
+        key_bytes = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption)
+        self._write_once(self.key_path, key_bytes)
+        return self._load()
+
+    def _write_certificate(self, key: ed25519.Ed25519PrivateKey, peer_id: str) -> None:
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, peer_id)])
         now = datetime.now(timezone.utc)
         certificate = (
@@ -127,23 +141,18 @@ class IdentityStore:
             # mode required by modern versions of cryptography.
             .sign(key, algorithm=None)
         )
-        certificate_pem = certificate.public_bytes(serialization.Encoding.PEM)
-        certificate_der = certificate.public_bytes(serialization.Encoding.DER)
-        encryption = serialization.BestAvailableEncryption(self.passphrase) if self.passphrase else serialization.NoEncryption()
-        self.key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption))
-        self.certificate_path.write_bytes(certificate_pem)
-        self.metadata_path.write_text(json.dumps({"peer_id": peer_id, "display_name": self.display_name}, indent=2), encoding="utf-8")
-        _restrict_file(self.key_path)
-        _restrict_file(self.metadata_path)
-        return PeerIdentity(peer_id, self.display_name, fingerprint, key, certificate_pem, certificate_der, self.key_path, self.certificate_path)
+        self._write_once(self.certificate_path, certificate.public_bytes(serialization.Encoding.PEM))
 
-
-def _restrict_file(path: Path) -> None:
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-
-
-def verify_identity_fingerprint(public_key_bytes: bytes, expected: Optional[str]) -> bool:
-    return expected is None or secrets.compare_digest(public_key_fingerprint(public_key_bytes), expected.lower())
+    def _write_once(self, path: Path, content: bytes) -> None:
+        descriptor, temporary = tempfile.mkstemp(prefix=".identity-", dir=self.directory)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+        finally:
+            Path(temporary).unlink(missing_ok=True)

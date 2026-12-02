@@ -1,21 +1,29 @@
 # Troubleshooting
 
-## No peers are visible
+## Peers do not appear
 
-Confirm both devices are on the same private network and that the discovery setting is enabled. Check the diagnostics panel for the selected interface and UDP bind errors. Campus networks may block client-to-client broadcast traffic. Use the peer's private IP address and TCP port in the manual connection form.
+Check that both devices use the same private IPv4 network and have discovery enabled. Use **Diagnostics** to check the UDP discovery status and port. On campus or guest Wi-Fi, access points may suppress broadcasts or isolate clients. Try a manual connection to the other computer's private IPv4 address and active TCP port. When manual connection is also blocked, try another private LAN or hotspot.
 
-## Secure connection fails
+## Manual connection fails
 
-Confirm the address and port, then check the host firewall. Review the displayed certificate fingerprint. A changed fingerprint means the saved peer identity no longer matches and requires explicit trust review.
+Confirm the second app has initialized by opening its browser URL. Check its active TCP port in **Diagnostics** and allow that port through the host firewall on the intended private network. Use the current private IPv4 address rather than a public address. When running two instances on the same host, check that each has its own data directory and peer and browser ports.
 
-## File transfer is rejected
+## A peer is waiting for approval
 
-Check the configured size limit and the available destination storage. A transfer remains failed when the final SHA-256 value does not match the sender's digest.
+Open **Peers** on both devices. Compare the full fingerprint shown on each pending request with the value independently shared from the other device's **Diagnostics**, then choose **Trust fingerprint**. Both peers must approve first contact for messages and files to become available.
 
-## Port conflict
+## An identity fingerprint changed
 
-Change the network port in Settings, restart the runtime, and allow the new port through the local firewall. Use different ports when two instances run on one computer for integration testing.
+Disconnect and confirm that the address, TCP port, and other device are correct. Compare the new fingerprint through a trusted independent channel before taking further action. A different data profile or re-created identity key can legitimately produce a different fingerprint. The existing local trust record should be preserved until you can verify the change.
 
-## Restarting after a crash
+## The browser or listener port is in use
 
-Incomplete transfers are marked failed during startup recovery. The receiving directory is scanned only for ZeroConnect-managed temporary files.
+Streamlit's browser port and the peer TCP port are separate. Change the browser port with `--server.port 8502`. To change the peer port, free the configured port or use a profile with an available bootstrap port, update **Settings**, and restart. Saved profile settings have priority over the bootstrap environment for supported preferences.
+
+## A transfer does not complete
+
+Check that both peers are connected and that the recipient accepted the offer. Check the recipient's size limit, writable download directory, and available storage. The download directory needs a filesystem that supports hard links, such as APFS, NTFS, or ext4. Try a download directory on the internal drive if an external drive rejects the final save. An interrupted transfer or failed integrity check should appear in transfer history. Re-offer the file after resolving the cause. The receiver preserves pre-existing files by choosing another filename on collision.
+
+## After updating the application
+
+Install the same release on both computers. Peer protocol version 2 is incompatible with version 1. Existing local profile data and identity material remain available to the updated app. Back up the data directory before upgrading a profile you need to retain. Backups created with an earlier release can retain legacy operational payloads.

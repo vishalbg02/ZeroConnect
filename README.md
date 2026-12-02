@@ -1,104 +1,98 @@
 # ZeroConnect
 
-ZeroConnect is a local-first peer collaboration and file exchange platform for CHRIST University students. Each participating computer runs its own Streamlit instance. Devices discover one another on the local network or connect through a manual address, then exchange authenticated messages and files over a direct connection.
+Secure peer-to-peer collaboration and file exchange for CHRIST University students. Each participating computer runs its own Streamlit application and exchanges messages and files directly with trusted peers on a reachable local network.
 
-## MVP capabilities
+Students can exchange coursework and coordinate on a shared network without uploading files to a central service. The project demonstrates local peer discovery, explicit verification of device identities, direct file exchange with SHA-256 verification, and useful analytics from actual connection and transfer records.
 
-- Local ZeroConnect peer discovery with manual IP fallback
-- Device identity and certificate fingerprint trust-on-first-use
-- TLS-protected peer sessions with bounded protocol frames
-- Authenticated messaging with local history
-- Direct file transfer with accept or reject controls
-- SHA-256 verification before a received file is marked complete
-- SQLite-backed transfer records and operational metrics
-- Overview, peers, messages, transfers, analytics, and settings pages
+## Features
 
-## Installation
+- **Peer discovery.** Find participating IPv4 devices through signed UDP announcements, or enter a peer's IPv4 address and TCP port.
+- **Peer trust.** Compare each device's SHA-256 identity fingerprint over a separate trusted channel, then confirm the fingerprint in Peers.
+- **Messages.** Exchange text over a live TLS session and read local conversation history.
+- **File transfers.** Offer a file, accept or reject it, track progress, and view verified results. The receiver preserves existing files when names collide.
+- **Operational views.** Overview, Analytics, and Activity use local records. Diagnostics and Settings show the device, listener, discovery, storage, and preferences.
 
-Python 3.11 or newer is recommended.
+## Install and run
+
+Use Python 3.11 or newer with TLS 1.3 support. Run the commands from the repository directory.
+
+### macOS and Linux
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate       # macOS and Linux
-# .venv\\Scripts\\activate      # Windows PowerShell
-python -m pip install -r requirements-dev.txt
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-Copy `.env.example` to `.env` when custom ports or directories are required. The default local database and download directory are created on first start.
+### Windows 10 or 11
 
-## Run
+Use PowerShell. Calling the virtual environment's interpreter directly works even when PowerShell restricts activation scripts.
 
-```bash
-streamlit run app.py
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-Open the URL shown by Streamlit. Run the same command on a second device connected to the same local network. The Peers page will show participating ZeroConnect instances when UDP discovery is available. Use the manual connection form when the network blocks broadcast traffic.
+Open `http://127.0.0.1:8501` on each computer. The browser interface stays on that computer. The separate peer listener accepts LAN connections on TCP 8765 and optional discovery uses UDP 8766 by default. Press Ctrl+C in the terminal to stop the app.
 
-## Demonstrate a file exchange
+For custom defaults, copy [.env.example](.env.example) to `.env` before first use. The default data directory is `~/.zeroconnect/data` and its `downloads` subdirectory stores received files. Preferences saved in Settings take precedence over bootstrap values for the selected data directory.
 
-1. Start ZeroConnect on two computers.
-2. On the first device, open **Peers** and connect to the second device.
-3. Verify the displayed certificate fingerprint on the receiving device and trust it.
-4. Open **Messages** and exchange a short message.
-5. Open **File transfers**, choose the connected peer and a file, then send it.
-6. Accept the request on the receiving device.
-7. Confirm the completed status and SHA-256 value in transfer history.
-8. Return to **Overview** or **Analytics** to inspect the persisted transfer metrics.
+## Try it with two computers
 
-## Platform notes
+1. Start the app on each computer. Give the devices distinct names, and restart if you change a name in Settings.
+2. On each computer, open **Diagnostics** and share the device's full identity fingerprint with the other user through a channel you already trust.
+3. On the first computer, open **Peers** and select **Connect** on the second device. If discovery is unavailable, enter the second computer's connection code or private IPv4 address and TCP listening port under manual connection.
+4. Compare the fingerprint on each pending peer card with the fingerprint shared by the other user. Select **Trust fingerprint** on each computer. Use **Reject** if the fingerprints differ or the request was unexpected.
+5. Open **Messages** and exchange a message. Open **File Transfers**, choose the peer, select a file, and send it. On the second computer, accept the incoming request.
+6. Check the transfer result and SHA-256 digest on the receiving computer. Open **Overview**, **Analytics**, or **Activity** to see the records created by the exchange.
 
-### macOS
+For firewall setup, file locations, and an independent hash check, see the [user guide](docs/USER_GUIDE.md) and [troubleshooting](docs/TROUBLESHOOTING.md).
 
-Allow incoming connections for Python or the terminal process when macOS asks. If discovery is unavailable, allow the configured TCP and UDP ports in the firewall and use the manual connection form.
+## How the application works
 
-### Windows
+The local browser renders a Streamlit UI. One cached Python runtime per process owns the TCP peer listener, UDP discovery, and connection and transfer workers. Python's `ssl` supplies TLS, Cryptography supplies device identity keys and signatures, and SQLite stores local configuration and activity. Pandas and Plotly support the analytics presentation.
 
-Allow Python through Windows Defender Firewall on private networks. Use the device's private IPv4 address and the configured TCP port for manual connection.
-
-### Linux
-
-Allow the configured TCP and UDP ports in the active firewall profile. For example, a local `ufw` rule may be needed for the selected private-network interface.
-
-Campus Wi-Fi can isolate clients even when devices use the same SSID. ZeroConnect reports discovery failures and provides manual connection as a fallback. Internet-wide connectivity and relay services are outside this MVP.
-
-## Tests
-
-```bash
-pytest -q
-```
-
-The test suite covers configuration, persistence, protocol validation, cryptographic helpers, file safety, analytics, and local two-peer integration paths where supported by the environment.
-
-The submission environment completed 16 tests successfully on macOS. A Streamlit smoke test loaded the application and its six navigation sections.
-
-The two-runtime integration path uses manual loopback connection. UDP discovery is signed and validated, while cross-device broadcast behavior depends on the network and firewall configuration.
-
-## Project structure
+Overview uses peer/session state and persisted results. Analytics reads recorded transfer sizes, outcomes, timings, and throughput along with connection history. Rejected, failed, and completed exchanges are distinct outcomes. Fresh installations show empty states until the relevant activity exists.
 
 ```text
-app.py                 Streamlit entry point
-zeroconnect/           Runtime, database, networking, security, services, and UI
-tests/                 Unit and integration tests
-docs/                  Architecture, security, testing, and troubleshooting notes
-ACADEMIC_REPORT.md     Concise academic project report
+app.py               Streamlit entry point
+zeroconnect/         Runtime, database, networking, security, services, and UI
+tests/               Unit and local integration tests
+docs/                User, development, architecture, security, and test guides
+screenshots/         Screens captured from the running application
+ACADEMIC_REPORT.md   Academic project report
+CHANGELOG.md         Changes and upgrade notes
 ```
+
+## Verification
+
+Install the development dependencies and run the suite from the repository root.
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -o addopts='' -q
+```
+
+The [testing guide](docs/TESTING.md) describes automated coverage, the separate-process workflow, responsive browser checks, and platform verification. See [development setup](docs/DEVELOPMENT.md) for contributor commands.
 
 ## Screenshots
 
-The redesigned interface was captured from the running Streamlit application.
+![Overview with a connected peer and two recorded file exchanges](screenshots/product-overview.png)
 
-![ZeroConnect overview](screenshots/redesign-overview.png)
+Captured from two running local instances after exchanging messages and files.
 
-- [Overview dashboard](screenshots/redesign-overview.png)
-- [Peers workspace](screenshots/redesign-peers.png)
-- [Settings workspace](screenshots/redesign-settings.png)
+- [Peers](screenshots/product-peers.png) and [Messages](screenshots/product-messages.png)
+- [File Transfers](screenshots/product-transfers.png) and [Analytics](screenshots/product-analytics.png)
+- [Activity](screenshots/product-activity.png), [Diagnostics](screenshots/product-diagnostics.png), and [Settings](screenshots/product-settings.png)
 
-## Security boundary
+## Limitations
 
-Peer traffic is protected by TLS using per-installation identity material and certificate fingerprints. Unknown identities require explicit trust. A changed certificate fingerprint is reported as a trust failure. The application does not silently fall back to plaintext. Trust-on-first-use requires the user to compare a fingerprint through an independent channel when protection against an active local-network attacker is important.
+Both peers need a live route to one another. A campus or guest network can block broadcast discovery and TCP connections between clients. Manual addressing helps when only broadcast is blocked. A private hotspot or another permissive LAN can be used for a demonstration.
 
-Private keys, message bodies, and file contents are excluded from application logs. The local SQLite database contains operational history and should be protected with the host account's filesystem permissions.
+This release supports direct IPv4 connections. Both devices need protocol version 2. After upgrading from 0.1.0, compare and confirm fingerprints again because the original version could save an unconfirmed discovery fingerprint. Message and file history are retained. Protect the local account and disk, which hold those records and received files. [Security model](docs/SECURITY.md)
 
-## Limitations and future scope
+Windows and Linux are compatibility targets. The two-instance verification was conducted on macOS over loopback. Group communication, offline delivery, internet relay, and resumable transfers are outside this release.
 
-The current release targets direct local-network communication. It does not provide NAT traversal, a central account system, group messaging, resumable transfers, or offline delivery. These can be added after the direct secure workflow is validated.
+See the [academic report](ACADEMIC_REPORT.md) and [changelog](CHANGELOG.md).

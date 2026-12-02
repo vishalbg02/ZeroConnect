@@ -1,21 +1,24 @@
-"""Authenticated application handshake performed inside a TLS channel."""
+"""Versioned Ed25519 identity proof bound to an established TLS 1.3 channel."""
 from __future__ import annotations
 
 import base64
+import binascii
+import json
 import secrets
-import socket
+import ssl
 from dataclasses import dataclass
-from typing import Optional
 
-from cryptography.exceptions import InvalidSignature
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .framing import FrameProtocolError, recv_json, send_json
-from .identity import PeerIdentity, public_key_fingerprint
+from .framing import recv_json, send_json
+from .identity import PeerIdentity, certificate_fingerprint, peer_id_for_fingerprint, public_key_fingerprint
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
+ALPN_PROTOCOL = "zeroconnect/2"
+_MAX_HELLO_SIZE = 8 * 1024
 
 
 class HandshakeError(ConnectionError):
@@ -24,7 +27,14 @@ class HandshakeError(ConnectionError):
 
 class TrustRequired(HandshakeError):
     def __init__(self, peer_id: str, fingerprint: str):
-        super().__init__(f"peer {peer_id} requires fingerprint confirmation: {fingerprint}")
+        super().__init__(f"Peer {peer_id} requires fingerprint confirmation")
+        self.peer_id = peer_id
+        self.fingerprint = fingerprint
+
+
+class FingerprintMismatch(HandshakeError):
+    def __init__(self, peer_id: str, fingerprint: str):
+        super().__init__("Peer fingerprint changed or differs from the supplied fingerprint")
         self.peer_id = peer_id
         self.fingerprint = fingerprint
 
@@ -36,102 +46,125 @@ class PeerHello:
     fingerprint: str
     public_key: bytes
     certificate_pem: bytes
+    certificate_fingerprint: str
+    listen_port: int | None
 
 
-def _b64(data: bytes) -> str:
+def _encode(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-def _unb64(value: object, field: str) -> bytes:
+def _decode(value: object, field: str, size: int | None = None) -> bytes:
     if not isinstance(value, str):
-        raise HandshakeError(f"missing {field}")
+        raise HandshakeError(f"Invalid {field}")
     try:
-        return base64.b64decode(value.encode("ascii"), validate=True)
-    except Exception as exc:
-        raise HandshakeError(f"invalid {field}") from exc
+        data = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HandshakeError(f"Invalid {field}") from exc
+    if size is not None and len(data) != size:
+        raise HandshakeError(f"Invalid {field}")
+    return data
 
 
-def _public_key_from_cert(certificate_pem: bytes) -> bytes:
+def _channel_binding(sock: ssl.SSLSocket) -> bytes:
+    if (not isinstance(sock, ssl.SSLSocket) or sock.version() != "TLSv1.3"
+            or sock.selected_alpn_protocol() != ALPN_PROTOCOL):
+        raise HandshakeError("Expected a ZeroConnect v2 TLS 1.3 connection")
+    binding = sock.get_channel_binding("tls-unique")
+    if not binding:
+        raise HandshakeError("TLS channel binding is unavailable")
+    return binding
+
+
+def _transcript(role: str, binding: bytes, server_nonce: bytes, client_nonce: bytes, payload: dict) -> bytes:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return b"\0".join((b"zeroconnect/2", role.encode("ascii"), _encode(binding).encode("ascii"),
+                      _encode(server_nonce).encode("ascii"), _encode(client_nonce).encode("ascii"), canonical))
+
+
+def _hello(kind: str, identity: PeerIdentity, listen_port: int | None) -> dict:
+    return {"type": kind, "protocol": PROTOCOL_VERSION, "peer_id": identity.peer_id,
+            "display_name": identity.display_name, "fingerprint": identity.fingerprint,
+            "certificate": _encode(identity.certificate_pem), "listen_port": listen_port}
+
+
+def _check_hello(message: dict, kind: str) -> tuple[PeerHello, bytes]:
+    if message.get("type") != kind or type(message.get("protocol")) is not int or message["protocol"] != PROTOCOL_VERSION:
+        raise HandshakeError("Unsupported handshake message")
+    name, port = message.get("display_name"), message.get("listen_port")
+    if not isinstance(name, str) or not name.strip() or len(name) > 128 or not name.isprintable():
+        raise HandshakeError("Invalid peer display name")
+    if port is not None and (type(port) is not int or not 1 <= port <= 65535):
+        raise HandshakeError("Invalid advertised TCP port")
+    certificate_pem = _decode(message.get("certificate"), "peer certificate")
     try:
-        cert = x509.load_pem_x509_certificate(certificate_pem)
-        public = cert.public_key()
-        if not isinstance(public, Ed25519PublicKey):
-            raise HandshakeError("peer certificate does not contain Ed25519 key")
-        return public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    except HandshakeError:
-        raise
-    except Exception as exc:
-        raise HandshakeError("invalid peer certificate") from exc
-
-
-def _check_hello(message: dict, expected_peer_id: Optional[str], expected_fingerprint: Optional[str], allow_unknown: bool) -> PeerHello:
-    if message.get("type") != "hello" or message.get("protocol") != PROTOCOL_VERSION:
-        raise HandshakeError("unsupported handshake message")
-    peer_id = message.get("peer_id")
-    display_name = message.get("display_name")
-    if not isinstance(peer_id, str) or len(peer_id) > 128 or not peer_id:
-        raise HandshakeError("invalid peer id")
-    if not isinstance(display_name, str) or len(display_name) > 128:
-        raise HandshakeError("invalid display name")
-    certificate_pem = _unb64(message.get("certificate"), "certificate")
-    public_key = _public_key_from_cert(certificate_pem)
+        certificate = x509.load_pem_x509_certificate(certificate_pem)
+    except ValueError as exc:
+        raise HandshakeError("Invalid peer certificate") from exc
+    key = certificate.public_key()
+    if not isinstance(key, Ed25519PublicKey):
+        raise HandshakeError("Peer certificate must contain an Ed25519 key")
+    der = certificate.public_bytes(serialization.Encoding.DER)
+    public_key = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     fingerprint = public_key_fingerprint(public_key)
-    if message.get("fingerprint") != fingerprint:
-        raise HandshakeError("peer fingerprint does not match certificate")
-    if expected_peer_id and peer_id != expected_peer_id:
-        raise HandshakeError("unexpected peer id")
-    if expected_fingerprint and fingerprint != expected_fingerprint.lower():
-        raise HandshakeError("unexpected peer fingerprint")
+    peer_id = peer_id_for_fingerprint(fingerprint)
+    if message.get("fingerprint") != fingerprint or message.get("peer_id") != peer_id:
+        raise HandshakeError("Peer identity does not match its certificate key")
+    return PeerHello(peer_id, name, fingerprint, public_key, certificate_pem, certificate_fingerprint(der), port), der
+
+
+def _authenticate(peer: PeerHello, message: dict, role: str, binding: bytes, server_nonce: bytes, client_nonce: bytes) -> None:
+    signature = _decode(message.get("signature"), "peer signature", 64)
+    payload = {key: value for key, value in message.items() if key != "signature"}
+    try:
+        Ed25519PublicKey.from_public_bytes(peer.public_key).verify(
+            signature, _transcript(role, binding, server_nonce, client_nonce, payload)
+        )
+    except InvalidSignature as exc:
+        raise HandshakeError("TLS channel identity proof failed") from exc
+
+
+def _check_expectations(peer: PeerHello, expected_peer_id: str | None, expected_fingerprint: str | None, allow_unknown: bool) -> None:
+    if expected_fingerprint and not secrets.compare_digest(peer.fingerprint, expected_fingerprint.lower()):
+        raise FingerprintMismatch(peer.peer_id, peer.fingerprint)
+    if expected_peer_id and peer.peer_id != expected_peer_id:
+        raise HandshakeError("Peer ID does not match the connection request")
     if not allow_unknown and not expected_fingerprint:
-        raise TrustRequired(peer_id, fingerprint)
-    return PeerHello(peer_id, display_name, fingerprint, public_key, certificate_pem)
+        raise TrustRequired(peer.peer_id, peer.fingerprint)
 
 
-def perform_client_handshake(sock: socket.socket, identity: PeerIdentity, expected_peer_id: Optional[str] = None, expected_fingerprint: Optional[str] = None, allow_unknown: bool = False, timeout: float = 10.0) -> PeerHello:
+def perform_client_handshake(sock: ssl.SSLSocket, identity: PeerIdentity, expected_peer_id: str | None = None, expected_fingerprint: str | None = None, allow_unknown: bool = False, timeout: float = 10.0, *, listen_port: int | None = None) -> PeerHello:
+    binding = _channel_binding(sock)
     sock.settimeout(timeout)
-    challenge = recv_json(sock)
-    if challenge.get("type") != "challenge" or challenge.get("protocol") != PROTOCOL_VERSION:
-        raise HandshakeError("invalid server challenge")
-    challenge_bytes = _unb64(challenge.get("nonce"), "challenge nonce")
+    challenge = recv_json(sock, _MAX_HELLO_SIZE)
+    if challenge.get("type") != "challenge" or type(challenge.get("protocol")) is not int or challenge["protocol"] != PROTOCOL_VERSION:
+        raise HandshakeError("Invalid server challenge")
+    server_nonce = _decode(challenge.get("nonce"), "server nonce", 32)
     client_nonce = secrets.token_bytes(32)
-    signed = b"ZC1-client|" + challenge_bytes + b"|" + client_nonce + b"|" + identity.peer_id.encode("utf-8")
-    hello = {
-        "type": "hello", "protocol": PROTOCOL_VERSION, "peer_id": identity.peer_id,
-        "display_name": identity.display_name, "fingerprint": identity.fingerprint,
-        "certificate": _b64(identity.certificate_pem), "nonce": _b64(client_nonce),
-        "signature": _b64(identity.sign(signed)),
-    }
-    send_json(sock, hello)
-    response = recv_json(sock)
-    if response.get("type") != "hello_ack":
-        raise HandshakeError("invalid server response")
-    server_hello = _check_hello({**response, "type": "hello", "certificate": response.get("certificate")}, expected_peer_id, expected_fingerprint, allow_unknown or expected_fingerprint is not None)
-    signature = _unb64(response.get("signature"), "server signature")
-    server_signed = b"ZC1-server|" + challenge_bytes + b"|" + client_nonce + b"|" + identity.peer_id.encode("utf-8") + b"|" + server_hello.peer_id.encode("utf-8")
-    try:
-        Ed25519PublicKey.from_public_bytes(server_hello.public_key).verify(signature, server_signed)
-    except InvalidSignature as exc:
-        raise HandshakeError("server signature verification failed") from exc
-    return server_hello
+    hello = _hello("hello", identity, listen_port)
+    hello["nonce"] = _encode(client_nonce)
+    hello["signature"] = _encode(identity.sign(_transcript("client", binding, server_nonce, client_nonce, hello)))
+    send_json(sock, hello, _MAX_HELLO_SIZE)
+    response = recv_json(sock, _MAX_HELLO_SIZE)
+    peer, der = _check_hello(response, "hello_ack")
+    if der != sock.getpeercert(binary_form=True):
+        raise HandshakeError("Peer identity certificate differs from the connected TLS certificate")
+    _authenticate(peer, response, "server", binding, server_nonce, client_nonce)
+    _check_expectations(peer, expected_peer_id, expected_fingerprint, allow_unknown)
+    return peer
 
 
-def perform_server_handshake(sock: socket.socket, identity: PeerIdentity, expected_fingerprint: Optional[str] = None, allow_unknown: bool = False, timeout: float = 10.0) -> PeerHello:
+def perform_server_handshake(sock: ssl.SSLSocket, identity: PeerIdentity, expected_fingerprint: str | None = None, allow_unknown: bool = False, timeout: float = 10.0, *, listen_port: int | None = None) -> PeerHello:
+    binding = _channel_binding(sock)
     sock.settimeout(timeout)
-    challenge = secrets.token_bytes(32)
-    send_json(sock, {"type": "challenge", "protocol": PROTOCOL_VERSION, "nonce": _b64(challenge)})
-    hello = recv_json(sock)
-    client_nonce = _unb64(hello.get("nonce"), "client nonce")
-    peer = _check_hello(hello, None, expected_fingerprint, allow_unknown or expected_fingerprint is not None)
-    signature = _unb64(hello.get("signature"), "client signature")
-    client_signed = b"ZC1-client|" + challenge + b"|" + client_nonce + b"|" + peer.peer_id.encode("utf-8")
-    try:
-        Ed25519PublicKey.from_public_bytes(peer.public_key).verify(signature, client_signed)
-    except InvalidSignature as exc:
-        raise HandshakeError("client signature verification failed") from exc
-    server_signed = b"ZC1-server|" + challenge + b"|" + client_nonce + b"|" + peer.peer_id.encode("utf-8") + b"|" + identity.peer_id.encode("utf-8")
-    send_json(sock, {
-        "type": "hello_ack", "protocol": PROTOCOL_VERSION, "peer_id": identity.peer_id,
-        "display_name": identity.display_name, "fingerprint": identity.fingerprint,
-        "certificate": _b64(identity.certificate_pem), "signature": _b64(identity.sign(server_signed)),
-    })
+    server_nonce = secrets.token_bytes(32)
+    send_json(sock, {"type": "challenge", "protocol": PROTOCOL_VERSION, "nonce": _encode(server_nonce)}, _MAX_HELLO_SIZE)
+    hello = recv_json(sock, _MAX_HELLO_SIZE)
+    client_nonce = _decode(hello.get("nonce"), "client nonce", 32)
+    peer, _ = _check_hello(hello, "hello")
+    _authenticate(peer, hello, "client", binding, server_nonce, client_nonce)
+    _check_expectations(peer, None, expected_fingerprint, allow_unknown)
+    response = _hello("hello_ack", identity, listen_port)
+    response["signature"] = _encode(identity.sign(_transcript("server", binding, server_nonce, client_nonce, response)))
+    send_json(sock, response, _MAX_HELLO_SIZE)
     return peer

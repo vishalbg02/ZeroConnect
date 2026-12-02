@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-import json
+import binascii
 import socket
 import threading
 import time
@@ -12,10 +12,14 @@ from typing import Callable, Optional
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from ..security.identity import PeerIdentity, public_key_fingerprint
-from .protocol import PROTOCOL_NAME, PROTOCOL_VERSION, canonical_json
+from ..security.framing import decode_json_object
+from ..security.identity import PeerIdentity, peer_id_for_fingerprint, public_key_fingerprint
+from .protocol import PROTOCOL_VERSION, canonical_json, validate_address
 
 DISCOVERY_MAGIC = "ZEROConnect"
+DISCOVERY_LIFETIME = 30.0
+_MAX_ANNOUNCEMENT = 2048
+_MAX_PEERS = 128
 
 
 @dataclass(frozen=True)
@@ -37,34 +41,32 @@ class DiscoveryAnnouncement:
         }
         signature = identity.sign(canonical_json(payload))
         payload["signature"] = base64.b64encode(signature).decode("ascii")
-        return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        return canonical_json(payload)
 
     @classmethod
-    def from_message(cls, data: bytes, sender_host: str, max_age: float = 30.0) -> "DiscoveryAnnouncement":
-        try:
-            message = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("invalid discovery payload") from exc
-        if not isinstance(message, dict) or message.get("magic") != DISCOVERY_MAGIC or message.get("protocol") != PROTOCOL_VERSION:
+    def from_message(cls, data: bytes, sender_host: str, max_age: float = DISCOVERY_LIFETIME) -> "DiscoveryAnnouncement":
+        if not 0 < len(data) <= _MAX_ANNOUNCEMENT:
+            raise ValueError("invalid discovery payload size")
+        message = decode_json_object(data)
+        if message.get("magic") != DISCOVERY_MAGIC or type(message.get("protocol")) is not int or message["protocol"] != PROTOCOL_VERSION:
             raise ValueError("unsupported discovery payload")
         peer_id, name, port, timestamp = message.get("peer_id"), message.get("display_name"), message.get("port"), message.get("timestamp")
         if not isinstance(peer_id, str) or not peer_id or len(peer_id) > 128:
             raise ValueError("invalid peer id")
-        if not isinstance(name, str) or len(name) > 128:
+        if not isinstance(name, str) or not name.strip() or len(name) > 128 or not name.isprintable():
             raise ValueError("invalid display name")
-        if not isinstance(port, int) or not 1 <= port <= 65535:
-            raise ValueError("invalid discovery port")
-        if not isinstance(timestamp, (int, float)) or abs(time.time() - timestamp) > max_age:
+        host, port = validate_address(sender_host, port)
+        if type(timestamp) is not int or not time.time() - max_age <= timestamp <= time.time() + max_age:
             raise ValueError("stale discovery announcement")
         try:
             public_key = base64.b64decode(message["public_key"], validate=True)
             signature = base64.b64decode(message["signature"], validate=True)
-        except Exception as exc:
+        except (KeyError, TypeError, ValueError, binascii.Error) as exc:
             raise ValueError("invalid discovery key or signature") from exc
-        if len(public_key) != 32:
+        if len(public_key) != 32 or len(signature) != 64:
             raise ValueError("invalid discovery public key")
         expected_fp = public_key_fingerprint(public_key)
-        if message.get("fingerprint") != expected_fp:
+        if message.get("fingerprint") != expected_fp or peer_id != peer_id_for_fingerprint(expected_fp):
             raise ValueError("discovery fingerprint mismatch")
         unsigned = dict(message)
         unsigned.pop("signature", None)
@@ -72,7 +74,7 @@ class DiscoveryAnnouncement:
             Ed25519PublicKey.from_public_bytes(public_key).verify(signature, canonical_json(unsigned))
         except InvalidSignature as exc:
             raise ValueError("invalid discovery signature") from exc
-        return cls(peer_id, name, sender_host, port, expected_fp, public_key, float(timestamp))
+        return cls(peer_id, name, host, port, expected_fp, public_key, float(timestamp))
 
 
 class PeerDiscovery:
@@ -88,6 +90,10 @@ class PeerDiscovery:
         self._peers: dict[str, DiscoveryAnnouncement] = {}
         self._lock = threading.RLock()
         self.last_error: Optional[str] = None
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive() and not self._stop.is_set())
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -107,7 +113,7 @@ class PeerDiscovery:
         with self._lock:
             return list(self._peers.values())
 
-    def prune(self, max_age: float = 30.0) -> None:
+    def prune(self, max_age: float = DISCOVERY_LIFETIME) -> None:
         cutoff = time.time() - max_age
         with self._lock:
             self._peers = {key: value for key, value in self._peers.items() if value.timestamp >= cutoff}
@@ -117,6 +123,8 @@ class PeerDiscovery:
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
             sock.settimeout(0.5)
             try:
                 sock.bind(("", self.discovery_port))
@@ -134,25 +142,32 @@ class PeerDiscovery:
                         self.last_error = f"discovery broadcast failed: {exc}"
                     next_announcement = now + self.interval
                 try:
-                    data, address = sock.recvfrom(8192)
+                    data, address = sock.recvfrom(_MAX_ANNOUNCEMENT + 1)
                 except socket.timeout:
                     continue
                 except OSError:
                     break
                 try:
                     peer = DiscoveryAnnouncement.from_message(data, address[0])
-                except ValueError as exc:
-                    self.last_error = str(exc)
+                except ValueError:
                     continue
                 if peer.peer_id == self.identity.peer_id:
                     continue
+                self.prune()
                 with self._lock:
+                    previous = self._peers.get(peer.peer_id)
+                    if previous and previous.timestamp >= peer.timestamp:
+                        continue
+                    if previous is None and len(self._peers) >= _MAX_PEERS:
+                        continue
                     self._peers[peer.peer_id] = peer
                 if self.on_peer:
                     try:
                         self.on_peer(peer)
                     except Exception:
                         pass
-                self.prune()
+        except OSError:
+            if not self._stop.is_set():
+                self.last_error = "Unable to open the UDP discovery socket"
         finally:
             sock.close()

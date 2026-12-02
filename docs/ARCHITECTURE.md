@@ -1,26 +1,41 @@
 # Architecture
 
-ZeroConnect is a single-process Streamlit application with a long-lived background runtime. The runtime owns network listeners and service state so Streamlit reruns do not create duplicate sockets.
+ZeroConnect runs as one Streamlit process per participant. The browser is the local user interface. Peer traffic travels between the Python processes over a separate TLS connection.
 
-## Components
+```mermaid
+flowchart LR
+    A[Local browser] --- B[Streamlit views]
+    B --- C[Cached runtime]
+    C --- D[(Local SQLite)]
+    C --- E[Discovery and peer service]
+    E <-->|Signed UDP announcements| F[Other ZeroConnect instance]
+    E <-->|Direct TCP with TLS| F
+    E --- G[Receive directory]
+```
 
-- `app.py` creates the Streamlit shell and caches one runtime per process.
-- `zeroconnect/runtime.py` coordinates lifecycle, services, database access, and runtime events.
-- `zeroconnect/network/` handles discovery, listener lifecycle, peer connections, and protocol validation.
-- `zeroconnect/security/` handles identity material, TLS helpers, framing, and certificate fingerprints.
-- `zeroconnect/services/` exposes message, file transfer, and event operations to the UI.
-- `zeroconnect/db.py` stores settings, peers, sessions, messages, transfers, and operational events in SQLite.
-- `zeroconnect/ui/` contains page-level presentation components and shared design tokens.
+## Runtime boundaries
 
-## Runtime lifecycle
+- **UI.** `app.py` owns navigation and the process-scoped resource cache. `zeroconnect/ui/` renders pages and sends commands through the runtime.
+- **Runtime.** `zeroconnect/runtime.py` owns startup, shutdown, services, configuration, and the interface shared by UI sessions. The runtime keeps running across Streamlit reruns.
+- **Network.** `zeroconnect/network/` owns discovery, socket listeners, peer records and connections, and message and transfer transitions.
+- **Security.** `zeroconnect/security/` holds TLS settings, device identities, the authentication handshake, and bounded framing.
+- **Persistence.** `zeroconnect/db.py` manages SQLite transactions, query methods, and upgrades. Read and write operations are safe to call from the UI and worker threads.
+- **Metrics.** `zeroconnect/analytics.py` and the UI analytics page calculate summaries over stored outcomes, sizes, timings, and throughput.
 
-The Streamlit entry point calls a cached runtime factory. The runtime starts networking once, reports readiness through a health snapshot, and exposes an idempotent stop method. UI actions submit commands to the runtime and read persisted state or thread-safe events during reruns.
+The separate peer listener serves both initiating and receiving devices. Discovery advertises participating ZeroConnect instances and provides a candidate address. Manual connect is available when UDP broadcast is unavailable. Worker threads handle network activity independently of Streamlit page reruns.
 
-## Data flow
+The runtime bounds queued commands and acquires a profile lock before starting its listener. Each SQLite operation opens a scoped connection in WAL mode. File progress writes are throttled, while terminal transfer states commit immediately. TLS I/O serializes calls to the cryptographic socket and waits for readiness outside the lock.
 
-1. Discovery advertises only ZeroConnect metadata.
-2. A peer is selected through discovery or manual input.
-3. The connection layer validates the peer certificate fingerprint.
-4. Validated sessions expose messaging and transfer commands.
-5. Services persist status transitions and counters in SQLite.
-6. UI pages render the latest persisted records without inventing metrics.
+## Peer and file lifecycle
+
+1. The local person selects a candidate or enters a manual endpoint. TCP and TLS establish the encrypted channel.
+2. The application protocol establishes the peer identity and compares it with the local trust record. New peers enter a confirmation state. Messaging and file operations are available to peers with an established session.
+3. A sender advertises transfer metadata. The receiving user accepts or rejects the offer. Acceptance causes the sender to transmit bounded file chunks.
+4. The receiving side validates length and SHA-256, saves the verified file, records the outcome, and acknowledges completion to the sender.
+5. Overview and Analytics read actual session and transfer records. Activity presents operational events. Diagnostics presents listener, discovery, and storage state.
+
+## Data ownership
+
+SQLite stores settings, peer trust and last-seen information, session records, messages, transfer metadata, and operational events. Files remain in the configured download directory. Identity materials are stored separately under the device profile. Operational events exclude conversation bodies and file contents.
+
+Settings stored in SQLite are scoped to the configured profile. Bootstrapping through the environment chooses the data location and defaults. Listener and discovery changes take effect on restart so Diagnostics can distinguish saved settings from the active listener.

@@ -1,60 +1,57 @@
-"""Secure conversation view."""
-
-from __future__ import annotations
-
-from typing import Any
+"""Read conversation history and send to mutually trusted peers."""
 
 import streamlit as st
 
-from zeroconnect.services.messaging import MessageService
+from .common import (
+    empty_state, fmt_time, is_pending, page_header, page_link, panel_header, peer_label,
+    record_status, submit_job, text,
+)
 
-from .common import as_rows, call, empty_state, fmt_time, html_text, page_header, panel_header, status_html
 
-
-def render(runtime: Any) -> None:
-    page_header("Communication", "Messages", "A focused conversation space for short authenticated messages between trusted peers.", "message")
-    peers = as_rows(call(runtime, ("list_peers", "get_peers"), default=[]))
-    connected = [peer for peer in peers if str(peer.get("status", "")).lower() in {"online", "connected", "reachable"}]
-    if not connected:
-        empty_state("No connected peers", "Connect to a trusted peer from the Peers page before opening a conversation.")
+def render(runtime) -> None:
+    page_header("Messages", "Read local conversation history and send messages to connected peers.")
+    peers = {str(item["peer_id"]): item for item in runtime.list_peers()}
+    if not peers:
+        empty_state("No conversations", "Connect and verify a peer before sending the first message.")
+        page_link("peers", "Open Peers")
         return
 
-    options = {str(peer.get("display_name", peer.get("name", peer.get("peer_id")))): peer for peer in connected}
-    left, right = st.columns([.72, 1.8], gap="large")
-    with left:
-        panel_header("Conversations", f"{len(connected)} connected peer(s)", "users")
-        selected = st.selectbox("Choose a peer", list(options), label_visibility="collapsed")
-        for label, peer in options.items():
-            active = label == selected
-            st.markdown(f'<div class="zc-row" style="padding:.7rem .1rem"><div><div class="zc-row-title">{html_text(label)}</div><div class="zc-row-meta">{html_text(peer.get("peer_id", ""))}</div></div><div>{status_html("Active" if active else "Connected", "success")}</div></div>', unsafe_allow_html=True)
-
-    peer = options[selected]
-    peer_id = str(peer.get("peer_id", peer.get("id")))
-    service = MessageService(runtime)
-    history = service.history(peer_id)
-    with right:
-        panel_header(selected, "Messages are stored locally on this device", "shield")
-        st.markdown(status_html("Secure session", "success"), unsafe_allow_html=True)
-        st.markdown('<div style="height:.7rem"></div>', unsafe_allow_html=True)
+    choices = sorted(peers, key=lambda key: (peers[key].get("status") != "connected", peer_label(peers[key]).casefold()))
+    peer_id = st.selectbox("Conversation", choices,
+                           format_func=lambda key: f"{peer_label(peers[key])} · {key[-8:]}")
+    peer = peers[peer_id]
+    status = peer.get("status", "offline")
+    with st.container(border=True):
+        panel_header(peer_label(peer))
+        st.html(record_status(status))
+        history = runtime.list_messages(peer_id, limit=80)
         if not history:
-            empty_state("No messages yet", "Start the conversation below. Messages are sent only over the established peer session.")
+            empty_state("No messages yet", "Messages to and from this peer will appear here.")
         else:
-            for message in history:
-                direction = str(message.get("direction", "incoming")).lower()
-                outgoing = direction in {"outgoing", "sent"}
-                align = "right" if outgoing else "left"
-                bubble = "var(--zc-accent-soft)" if outgoing else "var(--zc-surface)"
-                border = "rgba(102,199,242,.28)" if outgoing else "var(--zc-border-soft)"
-                sender = "You" if outgoing else selected
-                st.markdown(f'<div style="display:flex;justify-content:{align};margin:.65rem 0"><div style="max-width:78%;background:{bubble};border:1px solid {border};border-radius:11px;padding:.7rem .85rem"><div class="zc-row-meta">{html_text(sender)} · {html_text(fmt_time(message.get("timestamp", message.get("created_at"))))}</div><div style="color:var(--zc-text);font-size:.82rem;line-height:1.5;margin-top:.25rem;white-space:pre-wrap">{html_text(message.get("body", message.get("content", "")))}</div></div></div>', unsafe_allow_html=True)
+            with st.container(height=350, border=False, autoscroll=True):
+                st.html(_transcript(peer, history))
+    if status != "connected":
+        st.caption("Connect to this peer to send a message.")
+        return
+    key = f"message-{peer_id}"
+    body = st.chat_input("Write a message", max_chars=4096, key=f"compose-{peer_id}", disabled=is_pending(key))
+    if body is not None:
+        if not body.strip():
+            st.error("Enter a message before sending.")
+        else:
+            submit_job(runtime, key, "send_message", peer_id, body,
+                       working="Sending message…", success="Message sent.")
 
-        with st.form("send_message", clear_on_submit=True):
-            body = st.text_area("Message", placeholder="Write a message…", height=95, label_visibility="visible")
-            send = st.form_submit_button("Send message", type="primary", use_container_width=True)
-        if send:
-            result = service.send(peer_id, body)
-            if result.accepted:
-                st.success(result.message)
-                st.rerun()
-            else:
-                st.error(result.message)
+
+def _transcript(peer: dict, history: list[dict]) -> str:
+    messages = []
+    for message in history:
+        outgoing = message.get("direction") in {"outgoing", "outbound", "sent"}
+        role = "You" if outgoing else peer_label(peer)
+        delivery = message.get("status", "")
+        details = " · ".join(
+            part for part in (role, fmt_time(message.get("timestamp"), compact=True), delivery.title()) if part
+        )
+        style = ' class="zc-outgoing"' if outgoing else ""
+        messages.append(f"<li{style}><small>{text(details)}</small><p>{text(message.get('body'))}</p></li>")
+    return '<ol class="zc-chat" aria-label="Conversation history">' + "".join(messages) + "</ol>"
