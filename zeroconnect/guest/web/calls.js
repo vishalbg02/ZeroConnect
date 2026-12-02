@@ -26,14 +26,14 @@
   let presence = new Map();
   let peerList = "";
 
-  const title = element("h2", {id: "calls-title"}, "Calls");
+  const title = element("h2", {id: "calls-title", tabindex: "-1"}, "Voice & video");
   const status = element("p", {class: "call-status", role: "status"});
   const error = element("p", {class: "call-status", role: "alert"});
   const chooser = element("div", {class: "call-card"});
   const peer = element("select", {id: "call-peer", class: "call-peer"});
   const startControls = element("div", {class: "call-control-row"});
   const voice = button("Voice call", () => ring("voice"));
-  const video = button("Video call", () => ring("video"));
+  const video = button("Video call", () => ring("video"), true);
   startControls.append(voice, video);
   chooser.append(element("label", {for: "call-peer"}, "Call a participant"), peer, startControls);
 
@@ -87,9 +87,9 @@
     const local = call?.local;
     const audioTrack = local?.getAudioTracks()[0];
     const cameraTrack = local?.getVideoTracks()[0];
-    chooser.hidden = !!call || !safe;
+    chooser.hidden = !!call;
     peer.disabled = !presence.size;
-    voice.disabled = video.disabled = !peer.value;
+    voice.disabled = video.disabled = !peer.value || !safe;
     accept.hidden = decline.hidden = phase !== "incoming";
     accept.disabled = !safe;
     end.hidden = !call || phase === "incoming";
@@ -104,7 +104,7 @@
 
     let description;
     if (!safe) {
-      description = "Calls need a trusted HTTPS page and a browser with camera and microphone support.";
+      description = "Calls are unavailable in this browser session. Ask your host for a trusted HTTPS link, then open it in a browser with camera and microphone support.";
     } else if (call) {
       const mode = call.mode === "video" ? "Video" : "Voice";
       const name = call.peerName;
@@ -117,7 +117,7 @@
       };
       description = statuses[phase];
     } else if (!presence.size) {
-      description = "A call needs another participant with this room open in their browser.";
+      description = "Waiting for someone to call. Ask them to open this room in their browser. Hosts can choose Open voice & video on their dashboard.";
     } else {
       description = "Voice and video stay on your local network.";
     }
@@ -328,6 +328,10 @@
         peerId, peerName: presence.get(peerId) || "A participant", intent: false,
       };
       render();
+      if (event.kind === "ringing") {
+        room.openRoomSection("calls");
+        title.focus();
+      }
       return;
     }
 

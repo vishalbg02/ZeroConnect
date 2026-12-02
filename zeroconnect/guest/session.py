@@ -79,14 +79,20 @@ class GuestSession:
     def browser_host_token(self) -> str:
         return self._host_token
 
-    def issue_invite(self) -> str:
+    def issue_invite(self, label: str = "") -> str:
+        label = label.strip().upper()
+        if label and not re.fullmatch(r"[A-Z0-9]+(?:-[A-Z0-9]+)*", label):
+            raise ValueError("Use letters, numbers, and single hyphens in the invite prefix.")
+        if len(label) > 20:
+            raise ValueError("Use up to 20 characters for the invite prefix.")
         with self._lock:
             self._ensure_open()
             now = time.monotonic()
             self._invites = {code: expiry for code, expiry in self._invites.items() if expiry > now}
             if len(self._invites) >= MEMBER_LIMIT:
                 raise ValueError("Wait for an outstanding code to expire or be used.")
-            code = secrets.token_urlsafe(24)
+            random_part = secrets.token_urlsafe(24)
+            code = f"{label}-{random_part}" if label else random_part
             self._invites[code] = now + INVITE_SECONDS
             return code
 

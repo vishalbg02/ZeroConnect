@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from urllib.parse import urlencode
 
 import qrcode
 import streamlit as st
@@ -28,8 +29,14 @@ def render(runtime) -> None:
     members = snapshot["members"]
     pending = [member for member in members if member["status"] == "waiting"]
     active = [member for member in members if member["status"] == "active"]
-    overview, end = st.columns([3, 1], vertical_alignment="center")
+    st.html("<style>.st-key-room-call-entry a { color: #0b1a22; }</style>")
+    overview, calls, end = st.columns([3, 2, 1.4], vertical_alignment="center")
     overview.html(status_html(f"Room open · {sum(member['id'] != 'host' for member in active)} approved", "success"))
+    host_calls = urlencode({"host": session.browser_host_token, "view": "calls"})
+    with calls.container(key="room-call-entry"):
+        st.link_button("Open voice & video", f"{guest.url}/#{host_calls}", type="primary", width="stretch",
+                       icon=":material/video_call:",
+                       help="Opens your private host call screen. Share only the guest invite.")
     with end:
         with st.popover("End session", width="stretch"):
             st.write("End guest access and clear the room’s temporary data.")
@@ -72,6 +79,7 @@ def render(runtime) -> None:
 def _start(runtime) -> None:
     with st.container(border=True):
         panel_header("Host on your network", "Guests join from a browser on the same Wi-Fi or hotspot.")
+        st.caption("After starting the room, share the invite QR and use Open voice & video to take calls.")
         with st.form("guest-start", border=False):
             address = st.text_input("This computer’s LAN IPv4 address", value=suggested_address(),
                                     placeholder="192.168.1.42", max_chars=15,
@@ -98,29 +106,53 @@ def _start(runtime) -> None:
 
 def _invite(guest, session, invites: list[dict]) -> None:
     with st.container(border=True):
-        panel_header("Share this invite", "Scan the address, then enter a one-use code.")
-        st.caption("Guest link")
-        st.code(guest.url, language=None, wrap_lines=True)
+        panel_header("Invite a guest", "Share one QR or link privately with each guest.")
+        code = None
         if invites:
-            latest = invites[-1]
-            st.caption(f"Invite code · {latest['seconds'] // 60}:{latest['seconds'] % 60:02d} remaining")
-            st.code(latest["code"], language=None, wrap_lines=True)
+            remaining = {invite["code"]: invite["seconds"] for invite in reversed(invites)}
+            preferred = st.session_state.pop("guest-new-invite", None)
+            if preferred in remaining:
+                st.session_state["guest-share-invite"] = preferred
+            elif st.session_state.get("guest-share-invite") not in remaining:
+                st.session_state.pop("guest-share-invite", None)
+            code = (
+                st.selectbox("Choose an active invite", list(remaining), key="guest-share-invite")
+                if len(remaining) > 1 else next(iter(remaining))
+            )
+            link = f"{guest.url}/#{urlencode({'invite': code})}"
+            qr_col, share_col = st.columns([1, 3], vertical_alignment="center")
+            with qr_col:
+                image = BytesIO()
+                qrcode.make(link).save(image, format="PNG")
+                st.image(image.getvalue(), width=176, caption="Scan to join")
+            with share_col:
+                st.caption("Invite link · opens with the code filled in")
+                st.code(link, language=None, wrap_lines=True)
+                st.caption(f"One use · expires in {max(1, (remaining[code] + 59) // 60)} min")
         else:
-            st.caption("Create a new code to invite another guest.")
-        if st.button("Create another invite", type="primary"):
-            _action(session.issue_invite)
-        with st.expander("Show join QR code"):
-            qr = qrcode.make(guest.url)
-            image = BytesIO()
-            qr.save(image, format="PNG")
-            st.image(image.getvalue(), width=192, caption="Scan to open the guest address")
+            st.caption("Create a new invite when you’re ready to add another guest.")
+        with st.form("room-invite", border=False, clear_on_submit=True):
+            prefix = st.text_input("Custom code prefix (optional)", max_chars=20, placeholder="e.g. STUDY-GROUP",
+                                   help="A random ending keeps the code hard to guess. Leave blank for a fully random code.")
+            if st.form_submit_button("Create invite"):
+                try:
+                    new_code = session.issue_invite(prefix)
+                except ValueError as error:
+                    st.error(str(error))
+                else:
+                    st.session_state["guest-new-invite"] = new_code
+                    st.rerun()
+        if code:
+            with st.expander("Join manually"):
+                st.caption("Guest address")
+                st.code(guest.url, language=None, wrap_lines=True)
+                st.caption("Manual invite code")
+                st.code(code, language=None, wrap_lines=True)
         with st.expander("Verify the local HTTPS certificate"):
             st.write("Verify this fingerprint before entering the invite code. Calls need a browser-trusted HTTPS certificate for camera and microphone access.")
             st.code(guest.fingerprint, language=None, wrap_lines=True)
             st.download_button("Download public certificate", guest.certificate, "guest-room.crt",
                                mime="application/x-x509-ca-cert", on_click="ignore")
-        st.link_button("Open browser room as host", f"{guest.url}/#host={session.browser_host_token}",
-                       help="This private link joins the browser workspace as you. Share the guest link instead.")
 
 
 def _review_join(session, member: dict) -> None:

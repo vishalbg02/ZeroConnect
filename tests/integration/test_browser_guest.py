@@ -74,6 +74,27 @@ def test_guest_approval_and_file_round_trip():
     assert not session.host_snapshot()["files"]
 
 
+def test_custom_invites_are_unique_single_use_and_still_require_approval():
+    session = GuestSession("Host", 1024)
+    try:
+        for invalid in ("a b", "group--a", "<study>", "a" * 21):
+            with pytest.raises(ValueError):
+                session.issue_invite(invalid)
+        first = session.issue_invite(" study-group ")
+        second = session.issue_invite("STUDY-GROUP")
+        assert first != second
+        assert all(code.startswith("STUDY-GROUP-") and len(code) == 44 for code in (first, second))
+        with pytest.raises(GuestAccessError):
+            session.join("Guest", "STUDY-GROUP")
+        token = session.join("Guest", first)
+        assert session.guest_snapshot(token)["status"] == "waiting"
+        with pytest.raises(GuestAccessError):
+            session.join("Second Guest", first)
+        assert session.guest_snapshot(session.join("Second Guest", second))["status"] == "waiting"
+    finally:
+        session.close()
+
+
 def test_expired_and_declined_invites_cannot_open_workspace():
     expired = GuestSession("Host", 1024)
     expired.created -= INVITE_SECONDS

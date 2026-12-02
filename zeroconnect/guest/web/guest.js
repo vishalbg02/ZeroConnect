@@ -2,6 +2,7 @@
 
 const el = (id) => document.getElementById(id);
 const tokenKey = "zeroconnect-guest";
+const inviteKey = "zeroconnect-prefilled-invite";
 const uploadKey = "zeroconnect-pending-upload";
 const fragment = new URLSearchParams(location.hash.slice(1));
 let token = fragment.get("host") || sessionStorage.getItem(tokenKey) || "";
@@ -17,10 +18,29 @@ if (fragment.has("host") || fragment.has("invite")) {
     token = "";
     sessionStorage.removeItem(tokenKey);
     sessionStorage.removeItem(uploadKey);
-    el("invite").value = fragment.get("invite");
+    sessionStorage.setItem(inviteKey, fragment.get("invite"));
   }
   history.replaceState(null, "", location.pathname);
 }
+
+if (!token && sessionStorage.getItem(inviteKey)) {
+  el("invite").value = sessionStorage.getItem(inviteKey);
+  el("join-hint").textContent = "Invite code filled in. Enter your name to request access.";
+}
+
+const roomSections = [...document.querySelectorAll(".room-nav button")];
+function openRoomSection(section) {
+  for (const button of roomSections) {
+    const selected = button.dataset.view === section;
+    button.setAttribute("aria-pressed", String(selected));
+    el(button.getAttribute("aria-controls")).hidden = !selected;
+  }
+}
+
+for (const button of roomSections) {
+  button.addEventListener("click", () => openRoomSection(button.dataset.view));
+}
+openRoomSection(fragment.has("host") && fragment.get("view") === "calls" ? "calls" : "chat");
 
 function show(section, label, connection = "") {
   for (const id of ["welcome", "waiting", "workspace"]) el(id).hidden = id !== section;
@@ -61,7 +81,7 @@ function publish(next) {
   window.dispatchEvent(new CustomEvent("zc:room-state", {detail: next}));
 }
 
-window.roomContext = {request, getState: () => state, report};
+window.roomContext = {request, getState: () => state, openRoomSection, report};
 
 function create(tag, value, classname) {
   const element = document.createElement(tag);
@@ -370,7 +390,10 @@ bindForm("join", async () => {
   }});
   token = result.token;
   sessionStorage.setItem(tokenKey, token);
+  sessionStorage.removeItem(inviteKey);
   el("invite").value = "";
+  el("join-hint").textContent = "Enter your name and the code shared by your host.";
+  openRoomSection("chat");
   show("waiting", "Awaiting host approval");
 });
 

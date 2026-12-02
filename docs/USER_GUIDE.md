@@ -87,9 +87,9 @@ Open `http://127.0.0.1:8501` and `http://127.0.0.1:8502`. On Alice's **Peers** p
 
 The host runs ZeroConnect locally. The guest only needs a browser. Use a Wi-Fi network, hotspot, or wired LAN that lets devices communicate. An internet connection is unnecessary.
 
-Open **Guest Session** and check the suggested local IPv4 address against your Wi-Fi settings. If there is no default route or a VPN selected the wrong interface, enter the Wi-Fi IPv4 address manually. Click **Host a session**. Share the address and the invite code privately. Guest HTTPS uses TCP 8767 by default and listens on the address selected by the host. You can change the port under **Network options** if it is occupied.
+Open **Guest Session** and check the suggested local IPv4 address against your Wi-Fi settings. If there is no default route or a VPN selected the wrong interface, enter the Wi-Fi IPv4 address manually. Click **Host a session**. Let a guest scan the QR or copy the invite link and send it privately. Both fill in the code automatically. To recognize an invite at a glance, enter an optional prefix such as `STUDY-GROUP` and select **Create invite**. The generated ending keeps the code hard to guess. If the guest needs to type the code, open **Join manually** to copy the address and full code.
 
-The guest opens the address exactly as shown. Because the certificate is generated on the host for this session, the browser may show a warning. Compare its SHA-256 fingerprint with the host's **Verify the local HTTPS certificate** panel before using the code. If the browser or its administrator prevents trusting the certificate, use a browser that supports verifying and accepting a local certificate. Enter the invite code and a name. The host reviews the request in **Guest Session**.
+Guest HTTPS uses TCP 8767 by default and listens on the address selected by the host. Change the port under **Network options** if it is occupied. If the guest browser shows a certificate warning, compare its SHA-256 fingerprint with the host's **Verify the local HTTPS certificate** panel before continuing. The guest enters their name and selects **Request to join**. The host reviews the request in **Guest Session**.
 
 Create a different code for each guest. A room supports up to eight pending or approved guests at once. The host can approve, decline, or remove guests individually. Refreshing the same browser tab retains the guest session while the room is open. An expired code or a removed guest needs a new invite.
 
@@ -99,7 +99,7 @@ Files can be up to 100 MiB, subject to the host's configured limit and room stor
 
 ### Place a voice or video call
 
-The caller and recipient both open the browser room. For a host, use the dashboard's host browser link. Keep this link private since it joins as the host. Choose a room member and start a voice or video call. The recipient accepts before their microphone or camera is requested. Allow the relevant device in the browser when prompted.
+On the host dashboard, select **Open voice & video**. Keep this link private since it signs in as the host. Guests select **Voice & video** in the browser room navigation. Choose an online participant and select **Voice call** or **Video call**. An incoming call opens the call panel automatically. The recipient accepts before their microphone or camera is requested.
 
 Browser calls require a trusted HTTPS context. If a browser limits access to the camera or microphone after a certificate exception, use a certificate trusted by both devices that includes the host's LAN IPv4 address. Set `ZEROCONNECT_GUEST_CERT` and `ZEROCONNECT_GUEST_KEY` to those PEM file paths before starting ZeroConnect. Compare the session certificate fingerprint with the host through a separate trusted channel. On a private LAN, check that the devices can reach each other and that browser media connections are permitted by their firewalls.
 

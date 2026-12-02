@@ -14,6 +14,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error, expect, sync_playwright
 
@@ -42,7 +43,7 @@ def verify(web_port: int, guest_port: int) -> None:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", headless=True)
         try:
-            host_context = browser.new_context()
+            host_context = browser.new_context(viewport={"width": 1280, "height": 900})
             guest_context = browser.new_context(viewport={"width": 390, "height": 844})
             for context in (host_context, guest_context):
                 def local_only(route):
@@ -62,11 +63,30 @@ def verify(web_port: int, guest_port: int) -> None:
             host.get_by_text("Network options", exact=True).click()
             host.get_by_role("spinbutton", name="Guest HTTPS port").fill(str(guest_port))
             host.get_by_role("button", name="Host a session").click()
-            expect(host.get_by_text("Share this invite")).to_be_visible()
-            code = host.get_by_test_id("stCode").nth(1).locator("code").inner_text().strip()
+            expect(host.get_by_text("Invite a guest", exact=True)).to_be_visible()
+            call_link = host.get_by_role("link", name="Open voice & video")
+            expect(call_link).to_be_visible()
+            assert call_link.get_attribute("href").endswith("&view=calls")
+            prefix = host.get_by_role("textbox", name="Custom code prefix (optional)")
+            prefix.fill("study-group")
+            host.get_by_role("button", name="Create invite", exact=True).click()
+            code_blocks = host.get_by_test_id("stCode").locator("code")
+            expect(code_blocks.first).to_contain_text("#invite=STUDY-GROUP-")
+            invite_link = code_blocks.first.inner_text().strip()
+            code = parse_qs(urlsplit(invite_link).fragment)["invite"][0]
+            assert invite_link == f"{guest_address}#invite={code}"
+            qr = host.get_by_test_id("stImage").locator("img")
+            expect(qr).to_be_visible()
+            if capture_dir:
+                host.screenshot(path=Path(capture_dir) / "host-invite.png")
+                if qr_capture := os.environ.get("ZEROCONNECT_TEST_QR_CAPTURE"):
+                    qr.screenshot(path=qr_capture)
+            manual = host.get_by_test_id("stExpander").filter(has_text="Join manually")
+            manual.get_by_text("Join manually", exact=True).click()
+            expect(manual.locator("code").last).to_have_text(code)
 
             try:
-                guest.goto(guest_address)
+                guest.goto(invite_link)
             except Error as error:
                 if "ERR_CERT_AUTHORITY_INVALID" not in str(error):
                     raise
@@ -74,10 +94,13 @@ def verify(web_port: int, guest_port: int) -> None:
                 guest.get_by_role("button", name="Advanced").click()
                 guest.locator("#proceed-link").click()
             expect(guest.get_by_role("heading", name="Join a guest session")).to_be_visible()
+            expect(guest.get_by_label("Invite code")).to_have_value(code)
+            assert "#" not in guest.url
+            guest.reload()
+            expect(guest.get_by_label("Invite code")).to_have_value(code)
             if capture_dir:
                 guest.screenshot(path=Path(capture_dir) / "guest-join.png")
             guest.get_by_label("Display name").fill("Guest Browser")
-            guest.get_by_label("Invite code").fill(code)
             guest.get_by_role("button", name="Request to join").click()
             expect(guest.get_by_role("heading", name="Waiting for approval")).to_be_visible()
             expect(guest.get_by_role("textbox", name="Message")).not_to_be_visible()
@@ -92,20 +115,26 @@ def verify(web_port: int, guest_port: int) -> None:
             host_chat.get_by_role("button", name="Send message", exact=True).click()
             expect(guest.get_by_text("Hello from the host", exact=True)).to_be_visible(timeout=10000)
             assert guest.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            expect(guest.get_by_role("button", name="Voice & video")).to_be_in_viewport()
+            if capture_dir:
+                guest.screenshot(path=Path(capture_dir) / "guest-workspace.png", full_page=True)
 
             host.get_by_role("tab", name="Notes & tasks", exact=True).click()
             host.get_by_role("textbox", name="Title", exact=True).fill("Room agenda")
             host.get_by_role("textbox", name="Details", exact=True).fill("Review the handout")
             host.get_by_role("button", name="Add to room", exact=True).click()
+            guest.get_by_role("button", name="Notes & tasks", exact=True).click()
             expect(guest.locator("#notes").get_by_text("Room agenda", exact=True)).to_be_visible(timeout=10000)
+            guest.get_by_role("navigation", name="Room sections").get_by_role("button", name="Search", exact=True).click()
             guest.get_by_label("Find messages, files, notes and tasks").fill("handout")
-            guest.get_by_role("button", name="Search", exact=True).click()
+            guest.get_by_role("search").get_by_role("button", name="Search", exact=True).click()
             expect(guest.locator("#search-results").get_by_text("Room agenda", exact=True)).to_be_visible()
             guest.reload()
             expect(guest.get_by_text("Hello from the host", exact=True)).to_be_visible(timeout=10000)
 
             host.get_by_role("tab", name="Files", exact=True).click()
             host_files = host.get_by_role("tabpanel", name="Files", exact=True)
+            guest.get_by_role("button", name="Files", exact=True).click()
             guest_payload = b"Guest file contents."
             guest.get_by_label("Choose a file").set_input_files({
                 "name": "guest.txt", "mimeType": "text/plain", "buffer": guest_payload,
@@ -130,7 +159,7 @@ def verify(web_port: int, guest_port: int) -> None:
                 guest.get_by_role("button", name="Download", exact=True).click()
             assert hashlib.sha256(result.value.path().read_bytes()).digest() == hashlib.sha256(host_payload).digest()
             if capture_dir:
-                guest.screenshot(path=Path(capture_dir) / "guest-workspace.png", full_page=True)
+                guest.screenshot(path=Path(capture_dir) / "guest-files.png", full_page=True)
 
             host.get_by_role("button", name="End session", exact=True).click()
             host.get_by_role("button", name="End room now", exact=True).click()

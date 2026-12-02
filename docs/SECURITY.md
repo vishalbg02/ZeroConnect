@@ -30,7 +30,7 @@ The device profile contains private identity material and local records. SQLite 
 
 ## Browser guests
 
-The host can opt in to a separate HTTPS listener on one private IPv4 address. It serves only the guest workspace and its session API. A fresh self-signed certificate is scoped to the selected address. Verify its fingerprint with the host before entering the invite code. An invite expires after ten minutes and can be used once. The host approves the join before the guest can read or write messages and files.
+The host can opt in to a separate HTTPS listener on one private IPv4 address. It serves only the guest workspace and its session API. A fresh self-signed certificate is scoped to the selected address. Verify its fingerprint with the host before using the invite. An invite expires after ten minutes and can be used once. The QR and share link carry the code in a URL fragment. The browser removes the fragment from the address bar after reading it. Share each QR or link privately. An optional custom prefix retains the same randomly generated suffix. The host approves the join before the guest can read or write messages and files.
 
 Guest exchange is separate from the native peer protocol. Approved room members can read the room conversation, notes, and file offers. Messages and notes are temporary, and file bytes are stored in a temporary directory on the host. Each recipient approves a download independently. The host checks the file digest before streaming, and links expire after 15 minutes or become unusable when the recipient is removed. The room closes after two hours or on host shutdown or revocation. Keep the guest listener within the intended LAN and allow its TCP port on that network only.
 

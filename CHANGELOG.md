@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- Added custom invite prefixes and join QR codes and links that fill in the one-use code.
+- Moved voice and video to the host room header and a dedicated guest screen that opens for incoming calls.
+- Reworked browser room navigation for small screens and refreshed the README walkthrough and screenshots.
+
 ## 1.1.0
 
 - Added browser-only LAN rooms with QR links, single-use invites, and host approval.
