@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- Added browser-only LAN rooms with QR links, single-use invites, and host approval.
+- Added group chat, shared notes and tasks, room search, and ZIP export.
+- Added per-recipient file approval, resumable browser transfers, and SHA-256 digests.
+- Added one-to-one WebRTC voice and video calls over the local network.
+- Added an optional host-local Ollama assistant with document citations and review before publication.
+
 ## 1.0.0
 
 - Expanded the Streamlit workspace to eight pages, including Activity and Diagnostics.

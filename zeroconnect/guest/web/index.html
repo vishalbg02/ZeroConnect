@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZeroConnect · Room</title>
+  <link rel="stylesheet" href="/guest.css">
+  <script defer src="/guest.js"></script>
+  <script defer src="/calls.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">Z</span><strong>ZeroConnect</strong></div>
+    <p id="status" class="status" role="status">Guest access</p>
+  </header>
+  <main id="main">
+    <section id="welcome" class="welcome" aria-labelledby="welcome-title">
+      <div class="intro">
+        <p class="tag">Local network</p>
+        <h1 id="welcome-title">Join a guest session</h1>
+        <p>Use a code from the host to enter the room.</p>
+      </div>
+      <form id="join" class="card">
+        <label for="display-name">Display name</label>
+        <input id="display-name" required maxlength="40" autocomplete="nickname" placeholder="How others will see you">
+        <label for="invite">Invite code</label>
+        <input id="invite" required maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste the code from your host">
+        <button type="submit">Request to join</button>
+      </form>
+    </section>
+    <section id="waiting" class="welcome" hidden>
+      <div class="intro">
+        <h1 id="waiting-title">Waiting for approval</h1>
+        <p id="waiting-copy">Your host needs to approve your request. You can leave this tab open.</p>
+        <button id="back-to-join" class="secondary" type="button" hidden>Enter a new invite</button>
+      </div>
+    </section>
+    <p id="feedback" class="feedback" role="alert" hidden></p>
+    <section id="workspace" hidden>
+      <div class="intro workspace-intro">
+        <p class="tag">Shared room</p>
+        <h1 id="host"></h1>
+        <p id="identity"></p>
+      </div>
+      <nav class="room-nav" aria-label="Room sections">
+        <a href="#chat-title">Conversation</a><a href="#files-title">Files</a>
+        <a href="#notes-title">Notes &amp; tasks</a><a href="#members-title">People</a>
+        <a href="#calls-panel">Calls</a><a href="#search-title">Search</a>
+      </nav>
+      <div class="workspace-grid">
+        <div class="room-stack">
+          <section class="card conversation" aria-labelledby="chat-title">
+            <h2 id="chat-title">Conversation</h2>
+            <ol id="messages" aria-label="Messages"></ol>
+            <form id="compose" class="compose">
+              <label for="message">Message</label>
+              <div class="form-row">
+                <input id="message" required maxlength="2000" placeholder="Write a message…" autocomplete="off">
+                <button type="submit">Send</button>
+              </div>
+            </form>
+          </section>
+          <section class="card" aria-labelledby="notes-title">
+            <h2 id="notes-title">Notes and tasks</h2>
+            <details class="composer">
+              <summary>Add a note or task</summary>
+              <form id="add-note">
+                <label for="note-kind">Type</label>
+                <select id="note-kind"><option value="note">Note</option><option value="task">Task</option></select>
+                <label for="note-title">Title</label>
+                <input id="note-title" required maxlength="100">
+                <label for="note-body">Details</label>
+                <textarea id="note-body" required maxlength="6000" rows="3"></textarea>
+                <div id="assignee-field" hidden>
+                  <label for="note-assignee">Assign to</label>
+                  <select id="note-assignee"><option value="">Unassigned</option></select>
+                </div>
+                <button type="submit">Add to room</button>
+              </form>
+            </details>
+            <ul id="notes" class="item-list"></ul>
+          </section>
+          <section class="card" aria-labelledby="search-title">
+            <h2 id="search-title">Search the room</h2>
+            <form id="search" role="search">
+              <label for="query">Find messages, files, notes and tasks</label>
+              <input id="query" type="search" placeholder="Search by text or filename">
+              <div class="search-filters">
+                <div><label for="author-filter">From</label><select id="author-filter"><option value="">Everyone</option></select></div>
+                <div><label for="date-filter">On or after</label><input id="date-filter" type="date"></div>
+              </div>
+              <button class="secondary" type="submit">Search</button>
+            </form>
+            <p id="search-status" role="status" class="help"></p>
+            <ul id="search-results" class="item-list"></ul>
+          </section>
+        </div>
+        <div class="room-stack">
+          <section class="card" aria-labelledby="files-title">
+            <h2 id="files-title">Shared files</h2>
+            <p id="file-limit" class="help"></p>
+            <form id="upload">
+              <label for="file">Choose a file</label>
+              <input id="file" type="file" required>
+              <div class="file-actions">
+                <button class="secondary" type="submit" id="send-file">Offer file</button>
+                <button class="quiet" type="button" id="cancel-upload" hidden>Discard pending upload</button>
+              </div>
+              <p id="upload-status" class="help" role="status" hidden></p>
+              <progress id="upload-progress" max="1" value="0" aria-label="File upload progress" hidden></progress>
+            </form>
+            <ul id="files" class="item-list"></ul>
+          </section>
+          <section class="card" aria-labelledby="members-title">
+            <h2 id="members-title">People</h2>
+            <ul id="members" class="item-list"></ul>
+          </section>
+          <div id="calls-panel"></div>
+          <section class="card" aria-labelledby="ai-title">
+            <h2 id="ai-title">Ask the local AI</h2>
+            <p class="help">Send a question to the host. The host chooses the material and reviews the answer before sharing it.</p>
+            <form id="ask-ai">
+              <label for="ai-question">Question</label>
+              <textarea id="ai-question" required maxlength="600" rows="3" placeholder="What are our next steps?"></textarea>
+              <button class="secondary" type="submit">Send request to host</button>
+              <p class="help" id="ai-feedback" role="status"></p>
+            </form>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

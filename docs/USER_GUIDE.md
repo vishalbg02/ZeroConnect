@@ -82,3 +82,41 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8502
 In Windows PowerShell, assign each variable as `$env:ZEROCONNECT_TCP_PORT = '18765'` and use `.\.venv\Scripts\python.exe` in place of `python`. Set `ZEROCONNECT_APP_DIR` to a separate directory under `$env:TEMP` in each terminal. To restart either profile, run its Streamlit command again from the same terminal without changing `ZEROCONNECT_APP_DIR`.
 
 Open `http://127.0.0.1:8501` and `http://127.0.0.1:8502`. On Alice's **Peers** page, connect manually to `127.0.0.1` on port `18767`, then compare and approve the fingerprints on both sides.
+
+## Host a browser guest
+
+The host runs ZeroConnect locally. The guest only needs a browser. Use a Wi-Fi network, hotspot, or wired LAN that lets devices communicate. An internet connection is unnecessary.
+
+Open **Guest Session** and check the suggested local IPv4 address against your Wi-Fi settings. If there is no default route or a VPN selected the wrong interface, enter the Wi-Fi IPv4 address manually. Click **Host a session**. Share the address and the invite code privately. Guest HTTPS uses TCP 8767 by default and listens on the address selected by the host. You can change the port under **Network options** if it is occupied.
+
+The guest opens the address exactly as shown. Because the certificate is generated on the host for this session, the browser may show a warning. Compare its SHA-256 fingerprint with the host's **Verify the local HTTPS certificate** panel before using the code. If the browser or its administrator prevents trusting the certificate, use a browser that supports verifying and accepting a local certificate. Enter the invite code and a name. The host reviews the request in **Guest Session**.
+
+Create a different code for each guest. A room supports up to eight pending or approved guests at once. The host can approve, decline, or remove guests individually. Refreshing the same browser tab retains the guest session while the room is open. An expired code or a removed guest needs a new invite.
+
+Use the room to chat, add notes, and assign tasks. The host can pin an agenda or decision. Search by keyword, author, or date to find earlier material. Notes, tasks, and the file manifest can be exported as a ZIP. The host can include the transcript in that export.
+
+Files can be up to 100 MiB, subject to the host's configured limit and room storage budget. Each recipient reviews the offer independently. If a browser upload is interrupted, select the original file again in the same tab to continue from the byte offset stored by the host. Resume works while the room and upload still exist. The browser may resume a download from the same download link during its 15-minute lifetime. Ending the room clears the session and deletes its temporary files. Downloaded copies and exports stay on the device.
+
+### Place a voice or video call
+
+The caller and recipient both open the browser room. For a host, use the dashboard's host browser link. Keep this link private since it joins as the host. Choose a room member and start a voice or video call. The recipient accepts before their microphone or camera is requested. Allow the relevant device in the browser when prompted.
+
+Browser calls require a trusted HTTPS context. If a browser limits access to the camera or microphone after a certificate exception, use a certificate trusted by both devices that includes the host's LAN IPv4 address. Set `ZEROCONNECT_GUEST_CERT` and `ZEROCONNECT_GUEST_KEY` to those PEM file paths before starting ZeroConnect. Compare the session certificate fingerprint with the host through a separate trusted channel. On a private LAN, check that the devices can reach each other and that browser media connections are permitted by their firewalls.
+
+### Use the offline assistant
+
+Install [Ollama](https://ollama.com/download) on the host and download the desired model before going offline, for example with `ollama pull gemma4:e4b`. Restart the Ollama server in local-only mode. On macOS or Linux, use `OLLAMA_NO_CLOUD=1 ollama serve`. On Windows PowerShell, set `$env:OLLAMA_NO_CLOUD = '1'`, then run `ollama serve`. If the desktop app already started Ollama, stop that instance before launching the command.
+
+The host selects a local model and the room material to use. Use notes or selected conversation for summaries, tasks, and flashcards. For document Q&A, accept incoming files before selecting them and add the question. Text PDFs use page references. TXT, Markdown, and CSV use line references. The assistant reads up to 30 pages of a PDF and uses a limited set of relevant excerpts, so a missing answer may require a narrower selection. The host checks the cited excerpts and decides whether to share the draft as a room note.
+
+To install ZeroConnect itself without connectivity, prepare the repository and a wheelhouse on a connected computer with the same operating system, architecture, and Python version.
+
+```bash
+python -m pip download -r requirements.txt --dest wheelhouse
+```
+
+Copy the repository and wheelhouse to the offline host, activate its virtual environment, then install from disk.
+
+```bash
+python -m pip install --no-index --find-links=wheelhouse -r requirements.txt
+```

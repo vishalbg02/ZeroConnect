@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from . import analytics
 from .config import AppConfig, LIVE_SETTINGS, RESTART_SETTINGS, load_config, validate_settings
 from .db import Database, event_metadata
+from .guest.server import GuestServer
 from .logging_config import configure_logging
 from .version import __version__
 
@@ -55,6 +56,7 @@ class Runtime:
         self._commands: ThreadPoolExecutor | None = None
         self._command_slots = threading.BoundedSemaphore(8)
         self._profile_lock = None
+        self.guest = GuestServer()
 
     @property
     def started(self) -> bool:
@@ -111,6 +113,7 @@ class Runtime:
             self._started = False
             commands, self._commands = self._commands, None
             try:
+                self.guest.stop()
                 if commands is not None:
                     commands.shutdown(cancel_futures=True)
                 for component in reversed(list(self._components.values())):

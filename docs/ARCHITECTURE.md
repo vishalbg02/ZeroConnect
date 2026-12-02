@@ -1,6 +1,6 @@
 # Architecture
 
-ZeroConnect runs as one Streamlit process per participant. The browser is the local user interface. Peer traffic travels between the Python processes over a separate TLS connection.
+ZeroConnect supports two modes. Direct peers each run a Streamlit process and exchange traffic over a separate TLS connection. Browser rooms run one Streamlit process on the host and serve guests through an opt-in HTTPS listener on the host's LAN address.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,13 @@ The runtime bounds queued commands and acquires a profile lock before starting i
 4. The receiving side validates length and SHA-256, saves the verified file, records the outcome, and acknowledges completion to the sender.
 5. Overview and Analytics read actual session and transfer records. Activity presents operational events. Diagnostics presents listener, discovery, and storage state.
 
+## Browser room
+
+The Streamlit runtime owns the room listener. The host issues a single-use code and approves each join request before the browser can fetch room data. The HTTPS listener serves a dedicated guest interface and never exposes Streamlit administration. The listener carries authenticated call signaling. WebRTC media passes directly between the two browsers, with no cloud service or relay. The local assistant runs through the host's loopback Ollama service and receives material selected by the host. Its output is a private draft until the host shares it.
+
 ## Data ownership
+
+Browser room messages, membership, notes, tasks, and call signaling are scoped to the active room. File data is staged in temporary host storage. The host can export a ZIP before ending the room. Room data does not enter the direct-peer SQLite history.
 
 SQLite stores settings, peer trust and last-seen information, session records, messages, transfer metadata, and operational events. Files remain in the configured download directory. Identity materials are stored separately under the device profile. Operational events exclude conversation bodies and file contents.
 

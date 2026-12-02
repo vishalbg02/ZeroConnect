@@ -14,7 +14,7 @@ python -m pytest -o addopts='' -q
 | Suite | Scope |
 | --- | --- |
 | `tests/unit` | Configuration, SQLite operations, analytics, identity, framing, and message and transfer validation |
-| `tests/integration` | Independent local runtimes, manual TLS connection, first-contact approval or rejection, reconnection, messaging, file acceptance and rejection, duplicate filenames, digest verification, disconnect cleanup, file limits, restart persistence, preferences, activity migration, port conflicts, and shutdown |
+| `tests/integration` | Independent local runtimes, manual TLS connection, approval and rejection, reconnect, messaging, verified transfers, restart and shutdown, plus group admission and removal, task assignment, transcript export, resumable room uploads, Range downloads, and private call signaling |
 
 The local integration suite covers actual TCP sockets and separate profiles. Most tests bind loopback and disable discovery to make peer timing independent of LAN behavior. Discovery parsing and identity checks have dedicated tests. Verify broadcast on the intended LAN separately.
 
@@ -29,6 +29,14 @@ python tests/browser/verify_product.py
 
 Pass `--capture` to replace the eight `screenshots/product-*.png` captures with screenshots from that run.
 
+To verify browser-only guest mode, run `python tests/browser/verify_guest.py`. It uses one Streamlit process and two Chrome contexts, blocks external requests, and checks approval, bidirectional chat and file downloads, notes, room search, same-tab reload, mobile layout, and room shutdown. Set `ZEROCONNECT_TEST_GUEST_HOST` to a private IPv4 address on the test computer to bind the guest listener to that interface. The integration suite independently checks the guest HTTPS certificate fingerprint.
+
+Run `python tests/browser/verify_room_calls.py` to exercise voice and video in two browsers with Chrome's simulated microphone and camera. This verifies that remote media arrives and that mute and hangup work. For a hardware check, repeat on two devices with trusted HTTPS and media permissions on the intended LAN.
+
+For a room demo, approve two guests on a reachable LAN. Assign a task to one guest, confirm it on their device, and export a ZIP with and without the transcript. Start an upload, disconnect briefly, reconnect in the same tab, and reselect the original file. Verify the final digest.
+
+To verify offline AI, install the model first, then disconnect internet access while keeping the LAN active. Select a one-page text PDF with a known deadline and ask for that date. Open the cited page to confirm the answer. Ask for a fact missing from the material and check that the assistant reports insufficient evidence. Confirm a draft appears in the guest room only after the host shares it.
+
 1. Launch two independent Streamlit processes as described in the [user guide](USER_GUIDE.md#demonstrate-on-one-computer).
 2. Open each browser URL. Check that Overview and Analytics show appropriate empty states before any exchange.
 3. Connect from one device using manual IPv4. Compare each full fingerprint. Test a rejection first, then connect again and confirm on both sides.
@@ -41,7 +49,7 @@ Pass `--capture` to replace the eight `screenshots/product-*.png` captures with 
 
 ## Responsive checks
 
-Use the browser's responsive mode at 1440 px, 1024 px, 768 px, and 390 px widths. At each width, open all eight pages. Verify that navigation is reachable, text and controls remain legible, long fingerprints and filenames wrap or scroll in their panels, and no page creates a horizontal scrollbar. On the narrow view, open the collapsed menu and check that trust and transfer acceptance actions remain reachable by keyboard.
+Use the browser's responsive mode at 1440 px, 1024 px, 768 px, and 390 px widths. Check the dashboard and browser room. Verify that navigation is reachable, text and controls remain legible, long fingerprints and filenames wrap or scroll in their panels, and no page creates a horizontal scrollbar. On the narrow view, open the collapsed menu and check that trust and transfer acceptance actions remain reachable by keyboard.
 
 Capture real browser screenshots after checking the resulting screenshots for readability. Use sample names, filenames, and conversations generated during the actual run.
 

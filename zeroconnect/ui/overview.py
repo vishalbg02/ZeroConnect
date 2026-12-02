@@ -15,6 +15,14 @@ def render(runtime) -> None:
     connected = [peer for peer in peers if peer.get("status") == "connected"]
     active = snapshot.get("active_sessions", len(connected))
     page_header("Overview", "Check this device, connect to peers, and review file exchange.")
+    with st.container(border=True):
+        browser, peer = st.columns(2, vertical_alignment="top")
+        with browser:
+            panel_header("Invite someone in a browser", "One host on the local network. Guests join from their browser.")
+            page_link("guest", "Open Guest Session")
+        with peer:
+            panel_header("Connect two installations", "Discover a device and verify its fingerprint for a direct peer session.")
+            page_link("peers", "Find peers")
     left, right = st.columns([1.65, 1], vertical_alignment="top")
     with left:
         settled = bool(snapshot.get("healthy"))

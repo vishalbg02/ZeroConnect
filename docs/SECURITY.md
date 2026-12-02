@@ -28,4 +28,14 @@ TLS protects peer traffic in transit. The local Streamlit browser uses a loopbac
 
 The device profile contains private identity material and local records. SQLite conversation history and received files can contain readable user data. Protect the account and disk, and keep the profile, credentials, files, databases, and logs out of source control. Operational activity and logs exclude message bodies and transferred content. Upgrading removes legacy message bodies from the live activity records. Backups and copies created by earlier versions can still contain them.
 
+## Browser guests
+
+The host can opt in to a separate HTTPS listener on one private IPv4 address. It serves only the guest workspace and its session API. A fresh self-signed certificate is scoped to the selected address. Verify its fingerprint with the host before entering the invite code. An invite expires after ten minutes and can be used once. The host approves the join before the guest can read or write messages and files.
+
+Guest exchange is separate from the native peer protocol. Approved room members can read the room conversation, notes, and file offers. Messages and notes are temporary, and file bytes are stored in a temporary directory on the host. Each recipient approves a download independently. The host checks the file digest before streaming, and links expire after 15 minutes or become unusable when the recipient is removed. The room closes after two hours or on host shutdown or revocation. Keep the guest listener within the intended LAN and allow its TCP port on that network only.
+
+The host browser link grants host-level room access. Share only the regular guest link or QR plus an individual guest code. WebRTC signaling is visible only to the two call participants through authenticated room endpoints. The browsers carry media directly on the LAN after the recipient accepts. The guest listener supports a custom trusted TLS certificate for browsers that require it for media permissions.
+
+The assistant connects to Ollama on loopback and runs on material selected by the host. Keep Ollama's cloud features disabled. Documents are untrusted input, so the assistant generates a draft without access to application tools. Source references point to the excerpts provided to the model. The host should check whether the excerpt supports the answer before sharing. Exporting a transcript or publishing a draft deliberately makes that content available to the selected recipients.
+
 Peer discovery exposes presence metadata on the LAN when enabled. Disable it if your environment requires manual connection or reduced visibility. The application authenticates device keys, and identity verification is the responsibility of the people comparing fingerprints.

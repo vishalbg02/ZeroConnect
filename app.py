@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import streamlit as st
 
-from zeroconnect.ui import activity, analytics, diagnostics, messages, overview, peers, settings, transfers
+from zeroconnect.ui import activity, analytics, diagnostics, guest, messages, overview, peers, settings, transfers
 from zeroconnect.ui.common import monitor_jobs, status_html, text
 from zeroconnect.ui.theme import apply_theme, brand
 
@@ -23,6 +23,7 @@ PAGES = {
         ("peers", "Peers", "devices", peers.render),
         ("messages", "Messages", "chat_bubble", messages.render),
         ("transfers", "File Transfers", "swap_vert", transfers.render),
+        ("guest", "Guest Session", "person_add", guest.render),
     ),
     "Operations": (
         ("analytics", "Analytics", "monitoring", analytics.render),
