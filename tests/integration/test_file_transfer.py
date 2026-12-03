@@ -67,7 +67,9 @@ def test_file_transfer_is_verified_and_persisted(tmp_path: Path):
         assert received["sha256"] == expected
         assert received["average_bps"] > 0
         assert Path(received["stored_path"]).read_bytes() == source.read_bytes()
-        assert any(row["transfer_id"] == transfer_id and row["status"] == "completed" for row in runtime_a.list_transfers())
+        # The sender records completion after processing the receiver's acknowledgement.
+        assert _wait_for(lambda: any(row["transfer_id"] == transfer_id and row["status"] == "completed"
+                                    for row in runtime_a.list_transfers()))
     finally:
         runtime_a.stop()
         runtime_b.stop()
