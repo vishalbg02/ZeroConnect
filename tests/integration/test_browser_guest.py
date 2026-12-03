@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import json
+import socket
 import ssl
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -10,8 +11,48 @@ from zipfile import ZipFile
 
 import pytest
 
-from zeroconnect.guest.server import GuestServer
+from zeroconnect.guest.server import GuestServer, suggested_address
 from zeroconnect.guest.session import INVITE_SECONDS, GuestAccessError, GuestSession
+
+
+def test_guest_room_moves_without_losing_content_or_resetting_expiry():
+    address = suggested_address()
+    if not address or address == "127.0.0.1":
+        pytest.skip("A second local IPv4 address is required to test listener migration.")
+    server = GuestServer()
+    server.start("127.0.0.1", 0, "Host", 1024)
+    try:
+        session = server.session
+        assert session is not None
+        session.send_message("host", "Keep this message")
+        old_url = urlsplit(server.url)
+        before = server.fingerprint
+        created = session.created
+        with socket.socket() as conflict:
+            conflict.bind((address, old_url.port))
+            conflict.listen()
+            with pytest.raises(OSError):
+                server.move(address)
+        assert urlsplit(server.url) == old_url
+        server.move(address)
+        assert server.session is session and session.created == created
+        assert server.address_status() == (address, True)
+        assert server.fingerprint != before
+        assert urlsplit(server.url).port == old_url.port
+        connection = http.client.HTTPSConnection(address, old_url.port, timeout=3,
+                                                 context=ssl._create_unverified_context())
+        try:
+            connection.request("GET", "/api/state", headers={"Authorization": f"Bearer {session.browser_host_token}"})
+            response = connection.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["messages"][0]["text"] == "Keep this message"
+        finally:
+            connection.close()
+        with socket.socket() as old_listener:
+            old_listener.settimeout(2)
+            assert old_listener.connect_ex(("127.0.0.1", old_url.port)) != 0
+    finally:
+        server.stop()
 
 
 def test_guest_approval_and_file_round_trip():

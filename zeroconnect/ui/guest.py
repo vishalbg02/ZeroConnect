@@ -39,6 +39,7 @@ def render(runtime) -> None:
                        icon=":material/video_call:",
                        help="Opens your private host call screen. Share only the guest invite.")
     st.caption(f"Temporary room · about {max(1, (snapshot['seconds_remaining'] + 59) // 60)} min remaining")
+    _room_address(guest)
     with end:
         with st.popover("End session", width="stretch"):
             st.write("End guest access and clear the room’s temporary data.")
@@ -78,6 +79,54 @@ def render(runtime) -> None:
     if analytics.open:
         with analytics:
             _live_analytics(session)
+
+
+@st.fragment(run_every="5s")
+def _room_network_alert(guest) -> None:
+    current, assigned = guest.address_status()
+    if not current:
+        return
+    detected = suggested_address()
+    if assigned and current == "127.0.0.1":
+        st.info("This room is on localhost. Other devices need an invite using this computer’s Wi-Fi address.")
+    elif not assigned:
+        st.warning(f"This computer no longer has {current}. The current QR and link cannot reach this room.")
+    if (not assigned or current == "127.0.0.1") and detected and detected != current:
+        if st.button(f"Move room to current network ({detected})", type="primary"):
+            _move_room(guest, detected)
+
+
+def _room_address(guest) -> None:
+    _room_network_alert(guest)
+    current, _ = guest.address_status()
+    detected = suggested_address()
+    with st.expander("Guest network and connection help"):
+        st.caption(f"Room address · {current}")
+        if detected and detected != current:
+            st.caption(f"Default network address · {detected}")
+        st.link_button("Test the guest page on this device", guest.url)
+        st.markdown(
+            "1. Open the current invite on a second device connected to the same Wi-Fi or Ethernet network.\n"
+            "2. If the browser shows a certificate warning, it reached the room. Check the fingerprint under **Verify the local HTTPS certificate**.\n"
+            "3. If the page times out on the guest device only, check the host firewall and ask the network administrator whether devices can reach each other."
+        )
+        with st.form("room-network-change", border=False):
+            address = st.text_input("Use another local IPv4 address", max_chars=15, placeholder=detected or "192.168.1.42",
+                                    help="Use the address of your Wi-Fi or Ethernet adapter when the default route uses another connection.")
+            if st.form_submit_button("Change room address"):
+                _move_room(guest, address)
+
+
+def _move_room(guest, address: str) -> None:
+    try:
+        guest.move(address)
+    except ValueError as error:
+        st.error(str(error))
+    except OSError:
+        st.error("Check that this address belongs to your computer and that the guest port is free. The current room is still open.")
+    else:
+        st.toast("Share the updated QR or invite link with your guests.")
+        st.rerun()
 
 
 @st.fragment(run_every="2s")

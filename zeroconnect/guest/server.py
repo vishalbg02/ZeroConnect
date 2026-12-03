@@ -84,6 +84,22 @@ def _tls_context(address: ipaddress.IPv4Address) -> tuple[ssl.SSLContext, str, b
     return context, cert.fingerprint(hashes.SHA256()).hex(":"), pem
 
 
+def _validate_address(host: str) -> ipaddress.IPv4Address:
+    address = ipaddress.IPv4Address(host.strip())
+    if address != ipaddress.IPv4Address("127.0.0.1") and not any(address in network for network in _LAN_NETWORKS):
+        raise ValueError("Choose this computer’s private LAN IPv4 address.")
+    return address
+
+
+def _is_assigned(host: str) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((host, 0))
+    except OSError:
+        return False
+    return True
+
+
 class GuestServer:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -98,9 +114,7 @@ class GuestServer:
 
     def start(self, host: str, port: int, name: str, limit: int, *,
               restore: Callable[[GuestSession], None] | None = None) -> None:
-        address = ipaddress.IPv4Address(host.strip())
-        if address != ipaddress.IPv4Address("127.0.0.1") and not any(address in network for network in _LAN_NETWORKS):
-            raise ValueError("Choose this computer’s private LAN IPv4 address.")
+        address = _validate_address(host)
         if type(port) is not int or (port != 0 and not 1024 <= port <= 65535):
             raise ValueError("Choose a guest port between 1024 and 65535.")
         with self._lock:
@@ -112,21 +126,56 @@ class GuestServer:
                 if restore:
                     restore(session)
                 server = _Listener((str(address), port), tls, session)
+                try:
+                    self._activate(server, fingerprint, certificate)
+                except BaseException:
+                    server.server_close()
+                    raise
             except BaseException:
                 session.close()
                 raise
             self.session = session
-            self.url = server.origin
-            self.fingerprint = fingerprint
-            self.certificate = certificate
-            self.custom_certificate = bool(os.getenv("ZEROCONNECT_GUEST_CERT"))
-            self._server = server
-            self._thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
-                                            daemon=True, name="zeroconnect-guest")
-            self._thread.start()
             self._timer = threading.Timer(SESSION_SECONDS, self._expire, args=(session,))
             self._timer.daemon = True
             self._timer.start()
+
+    def _activate(self, server: _Listener, fingerprint: str, certificate: bytes) -> None:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
+                                  daemon=True, name="zeroconnect-guest")
+        thread.start()
+        self._server, self._thread = server, thread
+        self.url, self.fingerprint, self.certificate = server.origin, fingerprint, certificate
+        self.custom_certificate = bool(os.getenv("ZEROCONNECT_GUEST_CERT"))
+
+    def address_status(self) -> tuple[str, bool]:
+        with self._lock:
+            address = self._server.server_address[0] if self._server else ""
+        return address, bool(address and _is_assigned(address))
+
+    def move(self, host: str) -> None:
+        """Replace the listener without clearing the room or extending its lifetime."""
+        address = _validate_address(host)
+        with self._lock:
+            old, thread = self._server, self._thread
+            if old is None or thread is None or self.session is None:
+                raise ValueError("Start a room before changing its address.")
+            if str(address) == old.server_address[0]:
+                return
+            tls, fingerprint, certificate = _tls_context(address)
+            new = _Listener((str(address), old.server_port), tls, self.session)
+            try:
+                self._activate(new, fingerprint, certificate)
+            except BaseException:
+                new.server_close()
+                raise
+            self._close_listener(old, thread)
+
+    @staticmethod
+    def _close_listener(server: _Listener, thread: threading.Thread) -> None:
+        server.shutdown()
+        server.close_connections()
+        server.server_close()
+        thread.join(timeout=1)
 
     def _expire(self, session: GuestSession) -> None:
         with self._lock:
@@ -143,10 +192,7 @@ class GuestServer:
             self.certificate = b""
             self.custom_certificate = False
             self._timer.cancel()
-            self._server.shutdown()
-            self._server.close_connections()
-            self._server.server_close()
-            self._thread.join(timeout=1)
+            self._close_listener(self._server, self._thread)
             self._server = self._timer = self._thread = None
 
 

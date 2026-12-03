@@ -63,6 +63,8 @@ Only the host runs ZeroConnect. Both devices join the same Wi-Fi or hotspot. Int
 
 The room ends after two hours or when the host ends it. Each code expires after ten minutes. If a guest cannot reach the page, check client isolation and the host firewall for TCP 8767 by default. [Room instructions](docs/USER_GUIDE.md#host-a-browser-guest)
 
+When the host changes networks, **Guest Session** flags a stale address. Select **Move room to current network** to keep the room data and refresh the QR. Use **Guest network and connection help** to select a Wi-Fi or Ethernet address manually or check why a guest may be unable to reach it. [Network troubleshooting](docs/TROUBLESHOOTING.md#guest-room-stops-working-after-switching-networks)
+
 ### Start a voice or video call
 
 1. **Host:** Select **Open voice & video** at the top of **Guest Session**. Keep the host link private.

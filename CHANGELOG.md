@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Detect stale room addresses after a Wi-Fi change and move the guest listener without losing room content.
+- Show guest reachability, certificate, and network troubleshooting in the host dashboard.
+
 ## 1.2.0
 
 - Added guided hosting, a microphone and camera check, one-to-one screen sharing, and small-group voice.

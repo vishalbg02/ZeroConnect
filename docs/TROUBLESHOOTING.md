@@ -1,5 +1,11 @@
 # Troubleshooting
 
+## Guest room stops working after switching networks
+
+The guest QR links to the host’s current IPv4 address. If that address disappears, **Guest Session** warns that the old QR cannot reach the room. Select **Move room to current network**, then share the updated QR and verify its certificate fingerprint. If returning guests no longer have browser access on the new address, remove their old entry and invite them again.
+
+If the updated address works on the host but another device on the college Wi-Fi times out, test with both devices on that Wi-Fi and ask campus IT whether the network permits direct connections to the host on TCP 8767. Internet access alone does not establish device-to-device reachability. If the guest sees a certificate warning, the device reached the listener. Check the fingerprint before continuing, and use a browser-trusted certificate for calls.
+
 ## Peers do not appear
 
 Check that both devices use the same private IPv4 network and have discovery enabled. Use **Diagnostics** to check the UDP discovery status and port. On campus or guest Wi-Fi, access points may suppress broadcasts or isolate clients. Try a manual connection to the other computer's private IPv4 address and active TCP port. When manual connection is also blocked, try another private LAN or hotspot.
