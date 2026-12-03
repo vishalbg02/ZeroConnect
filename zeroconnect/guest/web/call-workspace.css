@@ -1,0 +1,35 @@
+.zc-call-setup,
+.zc-group-call {
+  display: grid;
+  gap: .8rem;
+  padding: .9rem;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+}
+.zc-call-setup > summary { font-weight: 650; }
+.zc-call-setup[open] > :not(summary) { margin-block-start: .7rem; }
+.zc-call-setup video { display: block; max-width: min(100%, 24rem); }
+.zc-call-setup meter { display: block; width: min(100%, 24rem); height: .8rem; accent-color: var(--accent); }
+.zc-group-call h3 { margin: 0; font-size: 1rem; }
+.zc-group-select { margin: 0; border: 0; padding: 0; min-width: 0; }
+.zc-group-select > legend { font-weight: 650; }
+.zc-group-choices { display: grid; gap: .4rem; margin-block: .75rem; }
+.zc-group-choices label {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-height: 2.5rem;
+  width: fit-content;
+  padding-inline: .35rem .7rem;
+  overflow-wrap: anywhere;
+}
+.zc-group-choices input { width: 1.1rem; min-height: 1.1rem; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
+.zc-call-roster { margin: 0; padding-inline-start: 1.2rem; }
+.zc-call-roster li { color: var(--muted); }
+.zc-call-feed { display: grid; min-width: 0; gap: .3rem; }
+.zc-call-feed-label { font-size: .82rem; }
+.zc-call-feed .call-video { display: block; aspect-ratio: 4 / 3; object-fit: contain; }
+.zc-call-presenting { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.zc-call-presenting .zc-call-presentation { grid-column: 1 / -1; order: -1; }
+.zc-call-presenting .zc-call-presentation .call-video { aspect-ratio: 16 / 9; max-height: min(62vh, 34rem); }
+.zc-call-presenting .zc-call-feed:not(.zc-call-presentation) { max-width: 13rem; }

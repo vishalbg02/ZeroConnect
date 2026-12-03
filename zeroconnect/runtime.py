@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from . import analytics
 from .config import AppConfig, LIVE_SETTINGS, RESTART_SETTINGS, load_config, validate_settings
 from .db import Database, event_metadata
+from .guest.archive import RoomArchive
 from .guest.server import GuestServer
 from .logging_config import configure_logging
 from .version import __version__
@@ -57,6 +58,7 @@ class Runtime:
         self._command_slots = threading.BoundedSemaphore(8)
         self._profile_lock = None
         self.guest = GuestServer()
+        self.room_archive = RoomArchive(self.config.data_dir / "saved-rooms")
 
     @property
     def started(self) -> bool:

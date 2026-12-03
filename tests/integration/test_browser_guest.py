@@ -171,7 +171,7 @@ def test_room_member_approval_tasks_and_removal(room_listener):
     assert request("/api/message", method="POST", token=alice, data={"text": "Check the deadline"})[0] == 200
 
     with ZipFile(BytesIO(room.export(transcript=False))) as bundle:
-        assert bundle.namelist() == ["notes-and-tasks.json", "file-manifest.json"]
+        assert set(bundle.namelist()) == {"index.html", "notes-and-tasks.json", "file-manifest.json"}
         saved = json.loads(bundle.read("notes-and-tasks.json"))[0]
         assert saved["done"] and saved["pinned"]
     with ZipFile(BytesIO(room.export(transcript=True))) as bundle:

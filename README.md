@@ -2,24 +2,21 @@
 
 **Chat, call, and share files over the same Wi-Fi.** ZeroConnect is a local-network collaboration platform built for CHRIST University students. One computer can host a room that others join from a browser. The room can work over Wi-Fi or a hotspot without internet access.
 
-[Install](#install-and-run) · [Host a room](#browser-room-one-installation) · [Start a call](#start-a-voice-or-video-call) · [Screenshots](#screenshots) · [Academic report](ACADEMIC_REPORT.md)
+[Install](#install-and-run) · [Host a room](#browser-room-one-installation) · [Calls and screen sharing](#start-a-voice-or-video-call) · [Screenshots](#screenshots) · [Academic report](ACADEMIC_REPORT.md)
 
 | Mode | Who installs ZeroConnect? | What you can do |
 | --- | --- | --- |
-| **Browser room** | The host | Invite by QR, approve guests, chat, call, share files, and coordinate with notes and tasks. |
+| **Browser room** | The host | Invite by QR, chat, call, present a screen, exchange files, and save a study room for later. |
 | **Direct peer** | Both participants | Discover devices, verify fingerprints, message, transfer files directly, and view local history. |
 
 ## Features
 
-- **Peer discovery.** Find participating IPv4 devices through signed UDP announcements, or enter a peer's IPv4 address and TCP port.
-- **Peer trust.** Compare each device's SHA-256 identity fingerprint over a separate trusted channel, then confirm the fingerprint in Peers.
-- **Messages.** Exchange text over a live TLS session and read local conversation history.
-- **File transfers.** Offer a file, accept or reject it, track progress, and view verified results. The receiver preserves existing files when names collide.
-- **Operational views.** Overview, Analytics, and Activity use local records. Diagnostics and Settings show the device, listener, discovery, storage, and preferences.
-- **Browser rooms.** Invite up to eight guests using one-use QR codes or links that fill in the code. Add a recognizable prefix such as `STUDY-GROUP`, approve each guest, and export a session pack when done.
-- **Room files.** Resume browser uploads, approve downloads per recipient, and check SHA-256 receipts.
-- **Voice and video calls.** Call another room member with the browser's microphone or camera. Calls use WebRTC on the LAN and require a trusted HTTPS connection.
-- **Offline AI.** Use a locally installed Ollama model to summarize selected material, extract tasks, make flashcards, and answer questions about documents with source references.
+- **Quick guest access.** Invite up to eight guests with one-use QR codes and links. Add a recognizable prefix such as `STUDY-GROUP` and approve each join.
+- **Room files and inbox.** Offer a file to everyone or selected people. Review pending offers, new chat, and assigned tasks with due dates. Resume interrupted uploads in the active room.
+- **Voice, video, and presentation.** Check your microphone and camera, call one person, or start group voice with three or four participants. Present your screen during a one-to-one call in a supported desktop browser.
+- **Saved rooms and study packs.** Save notes, tasks, and room-wide files locally, then reopen with fresh invites. Export a readable HTML study pack with optional chat and verified attachments.
+- **Offline document library and AI.** Search selected files locally. With Ollama, summarize text, draft flashcards, and ask questions with cited excerpts. Optional local OCR reads scanned PDFs.
+- **Direct peers and analytics.** Verify device fingerprints and exchange messages and files over TLS. View room activity and direct-peer session timing, or download CSV reports.
 
 ## Install and run
 
@@ -59,26 +56,35 @@ For custom defaults, copy [.env.example](.env.example) to `.env` before first us
 
 Only the host runs ZeroConnect. Both devices join the same Wi-Fi or hotspot. Internet access is optional.
 
-1. In ZeroConnect, choose **Guest Session** and click **Host a session**. Confirm the host's Wi-Fi IPv4 address if the suggested address is empty or belongs to a VPN.
+1. From **Overview**, choose **Host a room** and click **Host a session**. Open **Connection check** for network setup help. Confirm the host's Wi-Fi IPv4 address if the suggested address is empty or belongs to a VPN.
 2. Share the **QR** or copy the **invite link**. Both fill in the one-use code. Want an identifiable code? Enter a **Custom code prefix** and select **Create invite**. The app adds a random ending. For a guest typing the code, expand **Join manually**.
 3. If the browser displays a certificate warning, compare the fingerprint with the host before continuing. The host can find it under **Verify the local HTTPS certificate**.
 4. The guest enters their name and selects **Request to join**. The host selects **Approve guest**. The guest opens **Chat**, **Files**, **Notes & tasks**, or another section from the room navigation.
 
-The room ends after two hours or when the host ends it. Each code expires after ten minutes. Export anything you want to keep before closing. If a guest cannot reach the page, check client isolation and the host firewall for TCP 8767 by default. [Room instructions](docs/USER_GUIDE.md#host-a-browser-guest)
+The room ends after two hours or when the host ends it. Each code expires after ten minutes. If a guest cannot reach the page, check client isolation and the host firewall for TCP 8767 by default. [Room instructions](docs/USER_GUIDE.md#host-a-browser-guest)
 
 ### Start a voice or video call
 
 1. **Host:** Select **Open voice & video** at the top of **Guest Session**. Keep the host link private.
 2. **Guest:** Open **Voice & video** in the browser room navigation.
-3. Choose an online participant, then select **Voice call** or **Video call**. The incoming call opens the recipient’s call screen. Accept the call and allow media access when prompted.
+3. Use the device check to preview your camera and see microphone input. Choose an online participant and select **Voice call** or **Video call**. The recipient accepts before media access is requested.
+4. Select **Share screen** during a one-to-one call to present from a supporting desktop browser. For group voice, choose two or three other people and send invitations.
 
 If the controls are disabled, check that the other person has the browser room open and that the browser trusts the room’s HTTPS certificate. See the [call setup instructions](docs/USER_GUIDE.md#place-a-voice-or-video-call).
+
+### Save a room or share a study pack
+
+In **Guest Session → People & invite → Save or export**, name the snapshot and select **Save room snapshot**. Choose it under **Saved rooms** next time. Guests rejoin with fresh invites. Decide whether to keep recent chat when saving.
+
+For a shareable copy, choose the chat and attachment options, select **Prepare study pack**, then **Download study pack**. Unzip it and open `index.html`. Private file offers are excluded from saved rooms and study packs.
+
+Open **Room analytics** from the host room, or choose **Live browser room** under **Analytics**, to see actual activity and download counts without names or room content.
 
 ### Prepare the offline assistant
 
 Install Ollama and pull a local model on the host while connected. For example, `ollama pull gemma4:e4b`. This model is optional. You can pick another compatible local model in the host's assistant panel. Start Ollama with cloud functionality disabled before you go offline, using `OLLAMA_NO_CLOUD=1 ollama serve` on macOS or Linux.
 
-Choose the relevant conversation, notes, or documents in the host dashboard. The assistant returns a draft for the host to review and share deliberately. Document questions accept text PDFs, TXT, Markdown, and CSV. Scanned PDFs need text extraction first. [Set up the offline assistant](docs/USER_GUIDE.md#use-the-offline-assistant)
+Use **Local AI → Room document library** to index a selected PDF, TXT, Markdown, or CSV file and preview its excerpts. For scanned PDFs, install Poppler and Tesseract with English language data on the host first. The assistant returns a draft with source references for the host to review and share. [Set up the offline assistant](docs/USER_GUIDE.md#use-the-offline-assistant)
 
 ### Direct peer mode, two installations
 
@@ -130,6 +136,14 @@ The [testing guide](docs/TESTING.md) describes automated coverage, the separate-
 
 [File sharing on mobile](screenshots/guest-files.png) · [Connected video call](screenshots/room-video.png). Captured from the running app with temporary test invites. The connected call uses simulated camera feeds.
 
+| Mobile inbox | Call device check | Group voice |
+| --- | --- | --- |
+| <img src="screenshots/guest-inbox.png" width="245" alt="Mobile inbox with a private file offer and assigned task"> | <img src="screenshots/room-call-check.png" width="245" alt="Microphone check and camera preview in the call workspace"> | <img src="screenshots/room-group-voice.png" width="245" alt="Connected group voice with two other participants"> |
+
+![Live room analytics showing activity recorded during the browser test](screenshots/host-room-analytics.png)
+
+[Saved room picker](screenshots/host-saved-rooms.png) · [Screen presentation](screenshots/room-presentation.png) · [Offline library and OCR excerpt](screenshots/room-library.png). The presentation capture uses a test canvas sent through WebRTC.
+
 ### Direct peer workspace
 
 ![Overview with a connected peer and two recorded file exchanges](screenshots/product-overview.png)
@@ -144,6 +158,6 @@ Both peers need a live route to one another. A campus or guest network can block
 
 This release supports direct IPv4 connections. Both devices need protocol version 2. After upgrading from 0.1.0, compare and confirm fingerprints again because the original version could save an unconfirmed discovery fingerprint. Message and file history are retained. Protect the local account and disk, which hold those records and received files. [Security model](docs/SECURITY.md)
 
-Windows and Linux are compatibility targets. The two-instance verification was conducted on macOS over loopback. Guest rooms require the host to stay online on the LAN. Voice and video are one-to-one, and the direct connection can fail on networks that block traffic between devices. Resume support applies to browser rooms while the room is open.
+The browser-room host must stay reachable on the LAN. Direct WebRTC media can fail on networks that isolate clients. Video and screen sharing are one-to-one, and screen sharing depends on the presenting browser. Resume support applies while the active room is open. The [test matrix](.github/workflows/tests.yml) runs automated checks on macOS, Windows, and Linux. Physical phones, cameras, and campus network behavior require separate testing. [Testing guide](docs/TESTING.md)
 
 See the [academic report](ACADEMIC_REPORT.md) and [changelog](CHANGELOG.md).

@@ -10,6 +10,7 @@ import socket
 import ssl
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,8 +94,10 @@ class GuestServer:
         self.url = ""
         self.fingerprint = ""
         self.certificate = b""
+        self.custom_certificate = False
 
-    def start(self, host: str, port: int, name: str, limit: int) -> None:
+    def start(self, host: str, port: int, name: str, limit: int, *,
+              restore: Callable[[GuestSession], None] | None = None) -> None:
         address = ipaddress.IPv4Address(host.strip())
         if address != ipaddress.IPv4Address("127.0.0.1") and not any(address in network for network in _LAN_NETWORKS):
             raise ValueError("Choose this computer’s private LAN IPv4 address.")
@@ -106,14 +109,17 @@ class GuestServer:
             tls, fingerprint, certificate = _tls_context(address)
             session = GuestSession(name, limit)
             try:
+                if restore:
+                    restore(session)
                 server = _Listener((str(address), port), tls, session)
-            except OSError:
+            except BaseException:
                 session.close()
                 raise
             self.session = session
             self.url = server.origin
             self.fingerprint = fingerprint
             self.certificate = certificate
+            self.custom_certificate = bool(os.getenv("ZEROCONNECT_GUEST_CERT"))
             self._server = server
             self._thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2},
                                             daemon=True, name="zeroconnect-guest")
@@ -135,6 +141,7 @@ class GuestServer:
             self.session = None
             self.url = self.fingerprint = ""
             self.certificate = b""
+            self.custom_certificate = False
             self._timer.cancel()
             self._server.shutdown()
             self._server.close_connections()
@@ -206,6 +213,7 @@ _STATIC = {
     "/guest.css": ("guest.css", "text/css; charset=utf-8"),
     "/guest.js": ("guest.js", "text/javascript; charset=utf-8"),
     "/calls.js": ("calls.js", "text/javascript; charset=utf-8"),
+    "/call-workspace.css": ("call-workspace.css", "text/css; charset=utf-8"),
 }
 
 
@@ -395,7 +403,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/remove" and isinstance(data.get("id"), str):
                 self.session.remove_file("guest", data["id"], token)
             elif self.path == "/api/upload":
-                self._json(self.session.begin_upload(token, string("name"), data.get("size"), string("id", "")))
+                self._json(self.session.begin_upload(token, string("name"), data.get("size"), string("id", ""),
+                                                     recipients=data.get("recipients")))
                 return
             elif self.path == "/api/cancel-upload":
                 self.session.cancel_upload(token, string("id"))
@@ -403,7 +412,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"url": "/file/" + self.session.issue_download("guest", string("id"), token)})
                 return
             elif self.path == "/api/note":
-                self.session.add_note("guest", string("title"), string("body"), string("kind"), string("assignee", ""), token)
+                self.session.add_note("guest", string("title"), string("body"), string("kind"),
+                                      string("assignee", ""), token, due_date=string("due_date", ""))
             elif self.path == "/api/change-note":
                 self.session.change_note("guest", string("id"), string("operation"), token)
             elif self.path == "/api/ai-request":

@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-import io
-import json
 import re
 import secrets
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from .calls import RoomCalls
+from .metrics import RoomMetrics
+from .study_pack import build_pack
 
 INVITE_SECONDS = 600
 SESSION_SECONDS = 7200
@@ -46,6 +46,10 @@ class FileOffer:
     sha256: str
     created: float
     receipts: dict[str, str] = field(default_factory=dict)
+    recipients: frozenset[str] | None = None
+
+    def visible_to(self, actor: str) -> bool:
+        return self.recipients is None or actor == self.owner or actor in self.recipients
 
 
 @dataclass
@@ -74,6 +78,7 @@ class GuestSession:
         self._tickets: dict[str, tuple[str, str, float]] = {}
         self._storage = TemporaryDirectory(prefix="zc-room-", ignore_cleanup_errors=True)
         self._calls = RoomCalls()
+        self._metrics = RoomMetrics()
 
     @property
     def browser_host_token(self) -> str:
@@ -140,6 +145,8 @@ class GuestSession:
                 for code, expiry in [(self.invite, self.created + INVITE_SECONDS), *self._invites.items()]
                 if code and expiry > time.monotonic()
             ]
+            result["metrics"] = self._metrics.snapshot()
+            result["metrics"]["calls"] = self._calls.summary()
             return result
 
     def guest_snapshot(self, token: str) -> dict:
@@ -159,9 +166,10 @@ class GuestSession:
             members.insert(0, {"id": "host", "name": self.host, "status": "active", "online": True})
         return {
             "status": status, "host": self.host, "viewer": actor, "guest": self._name(actor),
+            "seconds_remaining": max(0, int(self.created + SESSION_SECONDS - now)),
             "members": members, "file_limit": self.file_limit,
             "messages": list(self._messages) if reveal else [],
-            "files": [self._file_view(item, actor) for item in self._files.values()] if reveal else [],
+            "files": [self._file_view(item, actor) for item in self._files.values() if item.visible_to(actor)] if reveal else [],
             "notes": [dict(row) for row in sorted(self._notes.values(), key=lambda row: (not row["pinned"], row["created"]))] if reveal else [],
             "requests": list(self._requests.values()) if admin and reveal else [],
         }
@@ -190,6 +198,7 @@ class GuestSession:
                 raise ValueError("Please wait before sending another join request.")
             token = secrets.token_urlsafe(32)
             self._members[token] = Member(secrets.token_hex(8), name, seen=time.monotonic())
+            self._metrics.record("join_requests")
             return token
 
     def approve(self, allowed: bool, member_id: str | None = None) -> None:
@@ -198,6 +207,9 @@ class GuestSession:
             if member is None:
                 raise GuestAccessError("There is no join request to review.")
             member.status = "active" if allowed else "declined"
+            self._metrics.record("joins_approved" if allowed else "joins_declined")
+            if allowed:
+                self._metrics.approved_peak(sum(m.status == "active" for m in self._members.values()))
 
     def remove_member(self, member_id: str) -> None:
         with self._lock:
@@ -205,6 +217,7 @@ class GuestSession:
             if member is None:
                 raise GuestAccessError("That guest is no longer in the room.")
             member.status = "removed"
+            self._metrics.record("guests_removed")
             self._calls.disconnect(member.id)
             for upload in list(self._uploads.values()):
                 if upload.offer.owner == member.id:
@@ -227,6 +240,7 @@ class GuestSession:
             message = self._text(message, 2000)
             self._messages.append({"sender": "host" if actor == "host" else "guest", "actor": actor,
                                    "author": self._name(actor), "text": message, "time": time.time()})
+            self._metrics.record("messages")
 
     @staticmethod
     def _text(value: str, maximum: int) -> str:
@@ -234,20 +248,29 @@ class GuestSession:
             raise ValueError(f"Enter text between 1 and {maximum} characters.")
         return value.strip()
 
-    def add_note(self, side: str, title: str, body: str, kind: str, assignee: str = "", token: str = "") -> None:
+    def add_note(self, side: str, title: str, body: str, kind: str, assignee: str = "", token: str = "",
+                 *, due_date: str = "") -> None:
         with self._lock:
             actor = self._actor(side, token)
             if len(self._notes) >= 100:
                 raise ValueError("This room already has 100 notes and tasks.")
             if kind not in {"note", "task"}:
                 raise ValueError("Choose a note or a task.")
+            if due_date and (kind != "task" or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", due_date)):
+                raise ValueError("Enter a valid task due date.")
+            if due_date:
+                try:
+                    due_date = date.fromisoformat(due_date).isoformat()
+                except ValueError:
+                    raise ValueError("Enter a valid task due date.") from None
             if assignee and (kind != "task" or assignee != "host" and not any(m.id == assignee and m.status == "active" for m in self._members.values())):
                 raise ValueError("Select a participant in this room.")
             key = secrets.token_hex(12)
             self._notes[key] = {"id": key, "title": self._text(title, 100), "body": self._text(body, 6000),
                                 "kind": kind, "actor": actor, "author": self._name(actor), "created": time.time(),
                                 "assignee": assignee, "assigned_to": self._name(assignee) if assignee else "",
-                                "pinned": False, "done": False}
+                                "pinned": False, "done": False, "due_date": due_date}
+            self._metrics.record("tasks_created" if kind == "task" else "notes_created")
 
     def change_note(self, side: str, key: str, operation: str, token: str = "") -> None:
         with self._lock:
@@ -261,6 +284,7 @@ class GuestSession:
                 del self._notes[key]
             elif operation == "done" and row["kind"] == "task" and actor in {"host", row["actor"], row["assignee"]}:
                 row["done"] = not row["done"]
+                self._metrics.record("tasks_completed" if row["done"] else "tasks_reopened")
             else:
                 raise GuestAccessError("You cannot update this item.")
 
@@ -271,6 +295,7 @@ class GuestSession:
                 raise ValueError("The AI request list is full.")
             key = secrets.token_hex(8)
             self._requests[key] = {"id": key, "author": self._name(actor), "text": self._text(question, 600)}
+            self._metrics.record("ai_requests")
 
     def dismiss_request(self, key: str) -> None:
         with self._lock:
@@ -287,7 +312,7 @@ class GuestSession:
             safe = "_" + safe
         return safe
 
-    def _reserve(self, actor: str, name: str, size: int) -> FileOffer:
+    def _reserve(self, actor: str, name: str, size: int, recipients: list[str] | None = None) -> FileOffer:
         if type(size) is not int or not 0 <= size <= self.file_limit:
             raise ValueError("This file is above the session limit.")
         if len(self._files) + len(self._uploads) >= 30:
@@ -295,20 +320,34 @@ class GuestSession:
         allocated = sum(item.size for item in self._files.values()) + sum(item.offer.size for item in self._uploads.values())
         if allocated + size > ROOM_STORAGE_LIMIT:
             raise ValueError("The room has reached its temporary storage limit.")
-        return FileOffer(secrets.token_hex(16), self._filename(name), actor, size, "", time.time())
+        audience = None
+        if recipients is not None:
+            active = {"host", *(m.id for m in self._members.values() if m.status == "active")}
+            if (not isinstance(recipients, list) or not 1 <= len(recipients) <= MEMBER_LIMIT
+                    or any(not isinstance(peer, str) or peer == actor or peer not in active for peer in recipients)):
+                raise ValueError("Choose active room members as recipients.")
+            audience = frozenset(recipients)
+        return FileOffer(secrets.token_hex(16), self._filename(name), actor, size, "", time.time(), recipients=audience)
 
-    def offer_file(self, side: str, name: str, content: bytes, token: str = "") -> None:
+    def offer_file(self, side: str, name: str, content: bytes, token: str = "", *,
+                   recipients: list[str] | None = None) -> None:
         with self._lock:
-            item = self._reserve(self._actor(side, token), name, len(content))
+            item = self._reserve(self._actor(side, token), name, len(content), recipients)
             self._path(item.id).write_bytes(content)
             item.sha256 = hashlib.sha256(content).hexdigest()
-            self._files[item.id] = item
+            self._publish_file(item)
+
+    def _publish_file(self, item: FileOffer) -> None:
+        self._files[item.id] = item
+        self._metrics.record("file_offers")
+        self._metrics.record("offered_bytes", item.size)
 
     def authorize_upload(self, token: str) -> None:
         with self._lock:
             self._actor("guest", token)
 
-    def begin_upload(self, token: str, name: str, size: int, key: str = "") -> dict:
+    def begin_upload(self, token: str, name: str, size: int, key: str = "", *,
+                     recipients: list[str] | None = None) -> dict:
         with self._lock:
             actor = self._actor("guest", token)
             current = self._uploads.get(key)
@@ -321,7 +360,7 @@ class GuestSession:
                 if (current.offer.name, current.offer.size) != (self._filename(name), size):
                     raise ValueError("Reselect the original file to resume.")
             else:
-                offer = self._reserve(actor, name, size)
+                offer = self._reserve(actor, name, size, recipients)
                 self._path(offer.id).touch(exist_ok=False)
                 current = self._uploads[offer.id] = Upload(offer)
             return {"id": current.offer.id, "offset": current.offset}
@@ -352,7 +391,7 @@ class GuestSession:
             upload.offset = end
             if end == upload.offer.size:
                 upload.offer.sha256 = upload.digest.hexdigest()
-                self._files[key] = upload.offer
+                self._publish_file(upload.offer)
                 del self._uploads[key]
             return {"offset": end, "complete": key in self._files}
 
@@ -362,33 +401,35 @@ class GuestSession:
                 "sender": "host" if item.owner == "host" else "guest", "mine": sender,
                 "size": item.size, "sha256": item.sha256, "created": item.created,
                 "status": "shared" if sender else item.receipts.get(actor, "offered"),
+                "private": item.recipients is not None,
                 "download_count": sum(state == "downloaded" for state in item.receipts.values())}
 
-    def _file(self, file_id: str) -> FileOffer:
+    def _file(self, file_id: str, actor: str) -> FileOffer:
         item = self._files.get(file_id)
-        if item is None:
-            raise ValueError("This file is no longer available.")
+        if item is None or not item.visible_to(actor):
+            raise GuestAccessError("This file is unavailable.")
         return item
 
     def review_file(self, side: str, file_id: str, accept: bool, token: str = "") -> None:
         with self._lock:
             actor = self._actor(side, token)
-            item = self._file(file_id)
+            item = self._file(file_id, actor)
             if item.owner == actor or actor in item.receipts:
                 raise GuestAccessError("Only a recipient can review a pending offer.")
             item.receipts[actor] = "accepted" if accept else "declined"
+            self._metrics.record("offers_accepted" if accept else "offers_declined")
 
     def remove_file(self, side: str, file_id: str, token: str = "") -> None:
         with self._lock:
             actor = self._actor(side, token)
-            item = self._file(file_id)
+            item = self._file(file_id, actor)
             if actor not in {"host", item.owner}:
                 raise GuestAccessError("Only the sender or host can remove this file.")
             self._path(file_id).unlink(missing_ok=True)
             del self._files[file_id]
 
     def _downloadable(self, actor: str, key: str) -> FileOffer:
-        item = self._file(key)
+        item = self._file(key, actor)
         if item.owner == actor or item.receipts.get(actor) not in {"accepted", "downloaded"}:
             raise GuestAccessError("Accept this offer before downloading.")
         return item
@@ -437,12 +478,15 @@ class GuestSession:
 
     def mark_downloaded(self, actor: str, key: str) -> None:
         with self._lock:
-            if key in self._files:
-                self._files[key].receipts[actor] = "downloaded"
+            item = self._files.get(key)
+            if item and item.receipts.get(actor) == "accepted":
+                item.receipts[actor] = "downloaded"
+                self._metrics.record("first_downloads_served")
+                self._metrics.record("first_download_bytes", item.size)
 
     def document(self, key: str) -> tuple[str, bytes]:
         with self._lock:
-            item = self._file(key)
+            item = self._file(key, "host")
             if item.owner != "host" and item.receipts.get("host") not in {"accepted", "downloaded"}:
                 raise GuestAccessError("Accept this file before using it with AI.")
             if item.size > 8 * 1024 * 1024:
@@ -450,19 +494,72 @@ class GuestSession:
             with self._verified_handle(item) as handle:
                 return item.name, handle.read()
 
-    def export(self, transcript: bool) -> bytes:
+    def export(self, transcript: bool, *, attachments: bool = False) -> bytes:
         with self._lock:
             self._ensure_open()
-            data = io.BytesIO()
-            with ZipFile(data, "w", compression=ZIP_DEFLATED) as archive:
-                archive.writestr("notes-and-tasks.json", json.dumps(list(self._notes.values()), indent=2))
-                archive.writestr("file-manifest.json", json.dumps([
-                    {key: value for key, value in self._file_view(item, "host").items() if key != "owner"}
-                    for item in self._files.values()
-                ], indent=2))
-                if transcript:
-                    archive.writestr("transcript.json", json.dumps(list(self._messages), indent=2))
-            return data.getvalue()
+            files = {item.id: item for item in self._files.values() if item.recipients is None}
+            return build_pack(list(self._notes.values()), [self._file_view(item, "host") for item in files.values()],
+                              list(self._messages) if transcript else None,
+                              attachment=(lambda key: self._verified_handle(files[key])) if attachments else None)
+
+    def write_archive_snapshot(self, directory: Path, transcript: bool, budget: int) -> dict:
+        """Capture room-wide content and copy only complete, verified files."""
+        from .archive import copy_verified
+
+        with self._lock:
+            self._ensure_open()
+            shared = [file for file in self._files.values() if file.recipients is None]
+            if sum(file.size for file in shared) > budget:
+                raise ValueError("The saved room storage limit was reached. Delete a saved room and try again.")
+            files = []
+            for index, file in enumerate(shared):
+                with self._path(file.id).open("rb") as source:
+                    copy_verified(source, directory / f"file-{index}", file.size, file.sha256)
+                files.append({"name": file.name, "sha256": file.sha256, "size": file.size})
+            notes = [
+                {key: row[key] for key in ("title", "body", "kind", "author", "created", "assigned_to", "pinned", "done", "due_date")}
+                | {"host_assigned": row["assignee"] == "host"}
+                for row in self._notes.values()
+            ]
+            messages = (
+                [{key: row[key] for key in ("sender", "author", "text", "time")} for row in self._messages]
+                if transcript else None
+            )
+            return {"notes": notes, "messages": messages, "files": files}
+
+    def restore_archive_snapshot(self, directory: Path, record: dict) -> None:
+        """Restore into an empty session without carrying any access or receipts over."""
+        from .archive import copy_verified, saved_file, saved_messages, saved_notes
+
+        with self._lock:
+            self._ensure_open()
+            if any((self._members, self._invites, self._notes, self._messages, self._files, self._uploads)):
+                raise ValueError("Reopen a saved room into a new session.")
+            notes = saved_notes(record["notes"])
+            messages = saved_messages(record["messages"] or [])
+            candidates = [saved_file(row) for row in record["files"]]
+            if any(size > self.file_limit for _, size, _ in candidates):
+                raise ValueError("A saved room file exceeds the current transfer size limit.")
+            if sum(size for _, size, _ in candidates) > ROOM_STORAGE_LIMIT:
+                raise ValueError("The saved room exceeds the temporary storage limit.")
+            restored = {}
+            try:
+                for index, (name, size, digest) in enumerate(candidates):
+                    item = self._reserve("host", name, size)
+                    item.sha256 = digest
+                    blob = directory / f"file-{index}"
+                    if blob.is_symlink() or not blob.is_file():
+                        raise ValueError("A saved room file is unavailable.")
+                    with blob.open("rb") as source:
+                        copy_verified(source, self._path(item.id), size, digest)
+                    restored[item.id] = item
+            except (OSError, ValueError):
+                for key in restored:
+                    self._path(key).unlink(missing_ok=True)
+                raise
+            self._notes.update(notes)
+            self._messages.extend(messages)
+            self._files.update(restored)
 
     def call(self, token: str, data: dict) -> None:
         with self._lock:

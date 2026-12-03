@@ -18,8 +18,8 @@ def render(runtime) -> None:
     with st.container(border=True):
         browser, peer = st.columns(2, vertical_alignment="top")
         with browser:
-            panel_header("Invite someone in a browser", "One host on the local network. Guests join from their browser.")
-            page_link("guest", "Open Guest Session")
+            panel_header("Host a room", "Share a QR for chat, calls, and files on your Wi-Fi.")
+            page_link("guest", "Open room" if runtime.guest.session else "Host a room")
         with peer:
             panel_header("Connect two installations", "Discover a device and verify its fingerprint for a direct peer session.")
             page_link("peers", "Find peers")

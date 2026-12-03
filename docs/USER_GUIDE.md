@@ -93,13 +93,17 @@ Guest HTTPS uses TCP 8767 by default and listens on the address selected by the 
 
 Create a different code for each guest. A room supports up to eight pending or approved guests at once. The host can approve, decline, or remove guests individually. Refreshing the same browser tab retains the guest session while the room is open. An expired code or a removed guest needs a new invite.
 
-Use the room to chat, add notes, and assign tasks. The host can pin an agenda or decision. Search by keyword, author, or date to find earlier material. Notes, tasks, and the file manifest can be exported as a ZIP. The host can include the transcript in that export.
+Use **Inbox** to find new chat, pending offers, and assigned tasks. Add a due date when creating a task. The host can pin an agenda or decision. Search by keyword, author, or date to find earlier material.
 
-Files can be up to 100 MiB, subject to the host's configured limit and room storage budget. Each recipient reviews the offer independently. If a browser upload is interrupted, select the original file again in the same tab to continue from the byte offset stored by the host. Resume works while the room and upload still exist. The browser may resume a download from the same download link during its 15-minute lifetime. Ending the room clears the session and deletes its temporary files. Downloaded copies and exports stay on the device.
+In **People & invite → Save or export**, save a local snapshot with an optional recent transcript. After closing the room, pick the snapshot under **Saved rooms** and host again with fresh invites. Historical guest assignments retain the name, while access is tied to the new guests. To share a portable copy, prepare and download a study pack, extract it, and open `index.html`. You can include up to 32 MiB of verified room-wide attachments. Private offers stay out of snapshots and study packs.
+
+Files can be up to 100 MiB, subject to the host's configured limit and room storage budget. Send to everyone or to selected people. Each recipient reviews the offer independently. If a browser upload is interrupted, select the original file again in the same tab to continue from the byte offset stored by the host. Resume works while the room and upload still exist. The browser may resume a download from the same download link during its 15-minute lifetime. Ending the room clears the temporary room. Saved copies, downloaded files, and exports stay on the device.
 
 ### Place a voice or video call
 
 On the host dashboard, select **Open voice & video**. Keep this link private since it signs in as the host. Guests select **Voice & video** in the browser room navigation. Choose an online participant and select **Voice call** or **Video call**. An incoming call opens the call panel automatically. The recipient accepts before their microphone or camera is requested.
+
+Use **Camera & microphone setup** to check the local devices. During an active one-to-one voice or video call on a supporting desktop browser, select **Share screen**, choose a surface in the browser picker, and select **Stop sharing** when done. For group voice, select two or three other participants and choose **Start group voice**. Every guest accepts independently.
 
 Browser calls require a trusted HTTPS context. If a browser limits access to the camera or microphone after a certificate exception, use a certificate trusted by both devices that includes the host's LAN IPv4 address. Set `ZEROCONNECT_GUEST_CERT` and `ZEROCONNECT_GUEST_KEY` to those PEM file paths before starting ZeroConnect. Compare the session certificate fingerprint with the host through a separate trusted channel. On a private LAN, check that the devices can reach each other and that browser media connections are permitted by their firewalls.
 
@@ -108,6 +112,8 @@ Browser calls require a trusted HTTPS context. If a browser limits access to the
 Install [Ollama](https://ollama.com/download) on the host and download the desired model before going offline, for example with `ollama pull gemma4:e4b`. Restart the Ollama server in local-only mode. On macOS or Linux, use `OLLAMA_NO_CLOUD=1 ollama serve`. On Windows PowerShell, set `$env:OLLAMA_NO_CLOUD = '1'`, then run `ollama serve`. If the desktop app already started Ollama, stop that instance before launching the command.
 
 The host selects a local model and the room material to use. Use notes or selected conversation for summaries, tasks, and flashcards. For document Q&A, accept incoming files before selecting them and add the question. Text PDFs use page references. TXT, Markdown, and CSV use line references. The assistant reads up to 30 pages of a PDF and uses a limited set of relevant excerpts, so a missing answer may require a narrower selection. The host checks the cited excerpts and decides whether to share the draft as a room note.
+
+Choose **Room document library** to index accepted or host-owned files locally. Scanned PDFs require optional Poppler (`pdftoppm`) and Tesseract with English language data on the host. OCR is opt-in and processes up to six scanned pages within the first 30 pages. Re-index documents when reopening the room.
 
 To install ZeroConnect itself without connectivity, prepare the repository and a wheelhouse on a connected computer with the same operating system, architecture, and Python version.
 

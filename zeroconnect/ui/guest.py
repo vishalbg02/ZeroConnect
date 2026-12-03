@@ -12,7 +12,7 @@ import streamlit as st
 from zeroconnect.guest.server import DEFAULT_GUEST_PORT, suggested_address
 from zeroconnect.guest.session import GuestAccessError
 
-from . import guest_ai
+from . import guest_ai, room_analytics
 from .common import empty_state, fmt_bytes, page_header, panel_header, status_html, text
 
 
@@ -22,6 +22,7 @@ def render(runtime) -> None:
     session = guest.session
     if session is None:
         st.session_state.pop("room_ai_state", None)
+        st.session_state.pop("guest-prepared-pack", None)
         _start(runtime)
         return
 
@@ -37,6 +38,7 @@ def render(runtime) -> None:
         st.link_button("Open voice & video", f"{guest.url}/#{host_calls}", type="primary", width="stretch",
                        icon=":material/video_call:",
                        help="Opens your private host call screen. Share only the guest invite.")
+    st.caption(f"Temporary room · about {max(1, (snapshot['seconds_remaining'] + 59) // 60)} min remaining")
     with end:
         with st.popover("End session", width="stretch"):
             st.write("End guest access and clear the room’s temporary data.")
@@ -45,26 +47,25 @@ def render(runtime) -> None:
                 st.session_state.pop("room_ai_state", None)
                 st.rerun()
 
-    for member in pending:
-        _review_join(session, member)
+    _live_join_requests(guest, session)
 
-    room, chat, notes, files, ai = st.tabs(
-        ["People & invite", "Chat", "Notes & tasks", "Files", "Local AI"],
+    room, inbox, chat, notes, files, ai, analytics = st.tabs(
+        ["People & invite", "Inbox", "Chat", "Notes & tasks", "Files", "Local AI", "Room analytics"],
         key="guest-room-tab", on_change="rerun",
     )
     if room.open:
         with room:
+            st.button("Refresh room", key="guest-refresh-room")
             _invite(guest, session, snapshot["invites"])
             _people(session, members)
             _search(snapshot)
-            with st.expander("Export a session pack"):
-                st.caption("Includes notes, tasks, and a file manifest. Download the files separately.")
-                transcript = st.checkbox("Include the recent transcript", key="guest-export-chat")
-                st.download_button("Download ZIP", data=session.export(transcript), file_name="zeroconnect-room.zip",
-                                   mime="application/zip", on_click="ignore")
+            _save_and_export(runtime, session)
+    if inbox.open:
+        with inbox:
+            _inbox(guest, session, snapshot, pending)
     if chat.open:
         with chat:
-            _chat(session, snapshot["messages"])
+            _chat(session)
     if notes.open:
         with notes:
             _notes(session, snapshot)
@@ -74,14 +75,47 @@ def render(runtime) -> None:
     if ai.open:
         with ai:
             guest_ai.render(session, snapshot)
+    if analytics.open:
+        with analytics:
+            _live_analytics(session)
+
+
+@st.fragment(run_every="2s")
+def _live_join_requests(guest, session) -> None:
+    if guest.session is not session:
+        st.rerun()
+    for member in session.host_snapshot()["members"]:
+        if member["status"] == "waiting":
+            _review_join(session, member)
+
+
+@st.fragment(run_every="2s")
+def _live_analytics(session) -> None:
+    room_analytics.render(session.host_snapshot())
 
 
 def _start(runtime) -> None:
+    try:
+        saved = {room.id: room for room in runtime.room_archive.list()}
+    except OSError:
+        st.warning("Saved rooms could not be read. You can still start a temporary room.")
+        saved = {}
     with st.container(border=True):
-        panel_header("Host on your network", "Guests join from a browser on the same Wi-Fi or hotspot.")
-        st.caption("After starting the room, share the invite QR and use Open voice & video to take calls.")
+        panel_header("Host on your network", "Connect everyone to the same Wi-Fi or hotspot before sharing your invite.")
+        st.caption("Start the room, share the QR, and approve guests as they join.")
+        detected = suggested_address()
+        if not detected:
+            st.warning("A private address could not be detected. Open Wi-Fi settings and enter this computer’s IPv4 address.")
+        selected = ""
+        if saved:
+            choices = [key for key, room in saved.items() if not room.damaged]
+            st.subheader("Saved rooms")
+            selected = st.selectbox("Saved room (optional)", ["", *choices],
+                                    format_func=lambda key: saved[key].name if key else "Start a new temporary room")
+            if selected:
+                st.caption(f"{saved[selected].files} files · reopening creates fresh guest invites.")
         with st.form("guest-start", border=False):
-            address = st.text_input("This computer’s LAN IPv4 address", value=suggested_address(),
+            address = st.text_input("This computer’s LAN IPv4 address", value=detected,
                                     placeholder="192.168.1.42", max_chars=15,
                                     help="Check the IPv4 address in this device’s Wi-Fi settings if you are unsure.")
             with st.expander("Network options"):
@@ -89,7 +123,8 @@ def _start(runtime) -> None:
             started = st.form_submit_button("Host a session", type="primary")
         if started:
             try:
-                runtime.guest.start(address, int(port), runtime.config.display_name, runtime.max_file_size())
+                restore = (lambda session: runtime.room_archive.restore(selected, session)) if selected else None
+                runtime.guest.start(address, int(port), runtime.config.display_name, runtime.max_file_size(), restore=restore)
             except ValueError as error:
                 st.error(str(error))
             except OSError:
@@ -98,10 +133,73 @@ def _start(runtime) -> None:
                 st.error(str(error))
             else:
                 st.rerun()
+    if saved:
+        with st.expander("Manage saved rooms"):
+            for room in saved.values():
+                with st.popover(f"Delete {room.name} · {datetime.fromtimestamp(room.saved_at):%d %b %H:%M}"):
+                    st.write("Permanently remove this saved copy from this device?")
+                    if st.button("Delete saved room", key=f"delete-saved-{room.id}"):
+                        _action(runtime.room_archive.delete, room.id)
     with st.expander("Connection check"):
-        detected = suggested_address()
         st.write(f"Routed IPv4 address is **{detected}**." if detected else "No routed private IPv4 address was detected.")
-        st.write("Use the host’s Wi-Fi address, allow the guest HTTPS port on your private firewall profile, and check whether the Wi-Fi isolates devices. If it does, switch both devices to a hotspot that allows device-to-device traffic.")
+        st.markdown(
+            f"1. Compare the detected address with your host’s Wi-Fi settings. A VPN may choose a different interface.\n"
+            f"2. Start the room and open its link on a second device. If it does not load, allow TCP **{int(port)}** on the host’s private firewall profile.\n"
+            "3. If campus Wi-Fi keeps devices apart, connect both devices to a private hotspot that allows device-to-device traffic."
+        )
+
+
+def _save_and_export(runtime, session) -> None:
+    with st.expander("Save or export"):
+        st.caption("Save a local copy to reopen later, or export a study pack to share.")
+        with st.form("save-room", border=False):
+            name = st.text_input("Saved room name", max_chars=80, placeholder="e.g. Database systems project")
+            keep_chat = st.checkbox("Keep recent chat in saved room")
+            if st.form_submit_button("Save room snapshot"):
+                try:
+                    record = runtime.room_archive.save(session, name, keep_chat)
+                except (ValueError, OSError, GuestAccessError, RuntimeError) as error:
+                    st.error(str(error) if not isinstance(error, OSError) else "The host could not write the saved room.")
+                else:
+                    st.success(f"Saved {record.name} · {record.files} shared files")
+        transcript = st.checkbox("Include recent chat in study pack", key="guest-export-chat")
+        attachments = st.checkbox("Include verified room files (up to 32 MiB)", key="guest-export-files")
+        selection = (session.browser_host_token, transcript, attachments)
+        if st.button("Prepare study pack"):
+            st.session_state.pop("guest-prepared-pack", None)
+            try:
+                bundle = session.export(transcript, attachments=attachments)
+            except (ValueError, OSError, GuestAccessError, RuntimeError) as error:
+                st.error(str(error) if not isinstance(error, OSError) else "The host could not read one of the files.")
+            else:
+                st.session_state["guest-prepared-pack"] = (selection, bundle)
+        prepared = st.session_state.get("guest-prepared-pack")
+        if prepared and prepared[0] == selection:
+            st.download_button("Download study pack", data=prepared[1], file_name="zeroconnect-study-pack.zip",
+                               mime="application/zip", on_click="ignore")
+
+
+def _inbox(guest, session, snapshot: dict, pending: list[dict]) -> None:
+    panel_header("Room inbox", "Review join requests, incoming file offers, and tasks assigned to you.")
+    offers = [item for item in snapshot["files"] if item["status"] == "offered"]
+    tasks = [item for item in snapshot["notes"] if item["assignee"] == "host" and not item["done"]]
+    messages = [item for item in snapshot["messages"] if item["actor"] != "host"][-4:]
+    if pending:
+        st.info(f"{len(pending)} join request(s) are ready to review above.")
+    for item in offers:
+        with st.container(border=True):
+            _file(guest, session, item)
+    for task in tasks:
+        st.text(task["title"] + (f" · due {task['due_date']}" if task.get("due_date") else ""))
+        if st.button("Mark task done", key=f"inbox-task-{task['id']}"):
+            _action(session.change_note, "host", task["id"], "done")
+    if messages:
+        st.subheader("Recent guest messages")
+        for message in reversed(messages):
+            st.caption(message["author"])
+            st.text(message["text"][:240])
+    if not (pending or offers or tasks or messages):
+        st.caption("You’re caught up.")
 
 
 def _invite(guest, session, invites: list[dict]) -> None:
@@ -149,6 +247,7 @@ def _invite(guest, session, invites: list[dict]) -> None:
                 st.caption("Manual invite code")
                 st.code(code, language=None, wrap_lines=True)
         with st.expander("Verify the local HTTPS certificate"):
+            st.caption("Configured certificate for this address" if guest.custom_certificate else "This room uses a temporary self-signed certificate")
             st.write("Verify this fingerprint before entering the invite code. Calls need a browser-trusted HTTPS certificate for camera and microphone access.")
             st.code(guest.fingerprint, language=None, wrap_lines=True)
             st.download_button("Download public certificate", guest.certificate, "guest-room.crt",
@@ -179,22 +278,28 @@ def _people(session, members: list[dict]) -> None:
                 _action(session.remove_member, person["id"])
 
 
-def _chat(session, messages: list[dict]) -> None:
+def _chat(session) -> None:
     with st.container(border=True):
         panel_header("Conversation")
-        with st.container(height=330, border=False, autoscroll=True):
-            if not messages:
-                empty_state("Start the conversation", "Messages in this room appear here.")
-            else:
-                chat = "".join(
-                    f'<li class="{"zc-outgoing" if row["actor"] == "host" else ""}"><small>{text(row["author"])}</small><p>{text(row["text"])}</p></li>'
-                    for row in messages
-                )
-                st.html(f'<ol class="zc-chat">{chat}</ol>')
+        _live_chat(session)
         with st.form("guest-compose", clear_on_submit=True, border=False):
             message = st.text_input("Message", max_chars=2000, placeholder="Write a message…")
             if st.form_submit_button("Send message", type="primary"):
                 _action(session.send_message, "host", message)
+
+
+@st.fragment(run_every="2s")
+def _live_chat(session) -> None:
+    messages = session.host_snapshot()["messages"]
+    with st.container(height=330, border=False, autoscroll=True):
+        if not messages:
+            empty_state("Start the conversation", "Messages in this room appear here.")
+        else:
+            chat = "".join(
+                f'<li class="{"zc-outgoing" if row["actor"] == "host" else ""}"><small>{text(row["author"])}</small><p>{text(row["text"])}</p></li>'
+                for row in messages
+            )
+            st.html(f'<ol class="zc-chat">{chat}</ol>')
 
 
 def _notes(session, snapshot: dict) -> None:
@@ -207,13 +312,16 @@ def _notes(session, snapshot: dict) -> None:
             title = st.text_input("Title", max_chars=100)
             body = st.text_area("Details", max_chars=6000)
             assignee = st.selectbox("Task assignee", ["", *people], format_func=lambda key: people.get(key, "Unassigned"))
+            due = st.date_input("Task due date (optional)", value=None)
             if st.form_submit_button("Add to room", type="primary"):
-                _action(session.add_note, "host", title, body, kind.lower(), assignee if kind == "Task" else "")
+                _action(session.add_note, "host", title, body, kind.lower(), assignee if kind == "Task" else "",
+                        due_date=due.isoformat() if due and kind == "Task" else "")
         for note in snapshot["notes"]:
             st.divider()
             st.html(f"<strong>{text(note['title'])}</strong>")
             state = "Completed" if note["done"] else note["kind"].capitalize()
-            st.caption(f"{'Pinned · ' if note['pinned'] else ''}{state} · {note['assigned_to'] or note['author']}")
+            due_label = f" · Due {note['due_date']}" if note.get("due_date") else ""
+            st.caption(f"{'Pinned · ' if note['pinned'] else ''}{state} · {note['assigned_to'] or note['author']}{due_label}")
             st.text(note["body"])
             first, second, third = st.columns(3)
             if first.button("Unpin" if note["pinned"] else "Pin", key=f"pin-{note['id']}"):
@@ -227,23 +335,34 @@ def _notes(session, snapshot: dict) -> None:
 def _files(guest, session, snapshot: dict) -> None:
     with st.container(border=True):
         panel_header("Shared files", f"Up to {fmt_bytes(snapshot['file_limit'])} per file")
+        people = {row["id"]: row["name"] for row in snapshot["members"] if row["id"] != "host" and row["status"] == "active"}
         with st.form("guest-offer", clear_on_submit=True, border=False):
             upload = st.file_uploader("Choose a file", max_upload_size=max(1, snapshot["file_limit"] // 1048576))
+            audience = st.radio("Share with", ["Everyone in the room", "Selected people"], horizontal=True)
+            recipients = st.multiselect("Private recipients", people, format_func=people.__getitem__)
             if st.form_submit_button("Offer file", type="primary"):
                 if upload is None:
                     st.error("Choose a file first.")
                 else:
-                    _action(session.offer_file, "host", upload.name, upload.getbuffer())
-        if not snapshot["files"]:
-            st.caption("File offers will appear here.")
-        for item in snapshot["files"]:
-            _file(guest, session, item)
+                    _action(session.offer_file, "host", upload.name, upload.getbuffer(),
+                            recipients=recipients if audience == "Selected people" else None)
+        _live_files(guest, session)
+
+
+@st.fragment(run_every="2s")
+def _live_files(guest, session) -> None:
+    files = session.host_snapshot()["files"]
+    if not files:
+        st.caption("File offers will appear here.")
+    for item in files:
+        _file(guest, session, item)
 
 
 def _file(guest, session, item: dict) -> None:
     file_id = item["id"]
     st.html(f"<strong>{text(item['name'])}</strong>")
-    st.caption(f"{item['author']} · {fmt_bytes(item['size'])} · {item['status'].capitalize()} · {item['download_count']} downloads served")
+    private = " · Private offer" if item["private"] else ""
+    st.caption(f"{item['author']} · {fmt_bytes(item['size'])} · {item['status'].capitalize()} · {item['download_count']} downloads served{private}")
     if item["status"] == "offered":
         left, right = st.columns(2)
         if left.button("Accept", key=f"guest-accept-{file_id}"):
@@ -289,9 +408,9 @@ def _search(snapshot: dict) -> None:
             st.text(content[:340])
 
 
-def _action(method, *args) -> None:
+def _action(method, *args, **kwargs) -> None:
     try:
-        method(*args)
+        method(*args, **kwargs)
     except (GuestAccessError, ValueError, OSError) as error:
         st.error(str(error) if not isinstance(error, OSError) else "The room could not save this change.")
     else:

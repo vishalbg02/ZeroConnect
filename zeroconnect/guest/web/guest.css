@@ -52,6 +52,10 @@ button:disabled { cursor: wait; opacity: .65; }
 #file-limit { font-size: .85rem; margin: .45rem 0 .9rem; }
 #files li { border-top: 1px solid var(--border); padding-top: .65rem; margin-top: .75rem; overflow-wrap: anywhere; }
 .file-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .45rem; }
+#recipient-field { min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: 8px; }
+#recipient-field label { display: flex; align-items: center; gap: .55rem; min-height: 36px; }
+#recipient-field input[type="checkbox"] { width: 1rem; min-height: 1rem; accent-color: var(--accent); }
+#assignee-field { display: grid; gap: .45rem; }
 .feedback { position: sticky; inset-block-start: .5rem; z-index: 3; max-width: 40rem; margin: 1rem auto; padding: .7rem .9rem; border: 1px solid #966271; border-radius: .5rem; color: #ffc4cc; background: #2a1e28; }
 @media (max-width: 720px) {
   #messages { min-height: 11rem; }

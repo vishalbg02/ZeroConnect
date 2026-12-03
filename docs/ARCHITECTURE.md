@@ -40,7 +40,7 @@ The Streamlit runtime owns the room listener. The host issues a single-use code 
 
 ## Data ownership
 
-Browser room messages, membership, notes, tasks, and call signaling are scoped to the active room. File data is staged in temporary host storage. The host can export a ZIP before ending the room. Room data does not enter the direct-peer SQLite history.
+Browser room messages, membership, notes, tasks, aggregate telemetry, and call signaling are scoped to the active room. File data is staged in temporary host storage. The host can export a study pack or explicitly save a local room snapshot. Snapshots copy verified room-wide files and rehydrate a new room without prior access credentials. Room data does not enter the direct-peer SQLite history.
 
 SQLite stores settings, peer trust and last-seen information, session records, messages, transfer metadata, and operational events. Files remain in the configured download directory. Identity materials are stored separately under the device profile. Operational events exclude conversation bodies and file contents.
 

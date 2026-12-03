@@ -71,10 +71,15 @@ def main() -> None:
         st.html(f'<div class="zc-sidebar-device">{text(snapshot.get("display_name", "This device"))}</div>')
         st.html(status_html(state, "success" if snapshot.get("healthy") else "danger"))
 
+    def page_renderer(slug, render):
+        if slug == "guest":
+            return partial(render, runtime)
+        return partial(live_page, render)
+
     groups = {
         group: [
             st.Page(
-                partial(live_page, render),
+                page_renderer(slug, render),
                 title=title,
                 icon=f":material/{icon}:",
                 url_path=slug,

@@ -31,7 +31,9 @@ Pass `--capture` to replace the eight `screenshots/product-*.png` captures with 
 
 To verify browser-only guest mode, run `python tests/browser/verify_guest.py`. It uses one Streamlit process and two Chrome contexts, blocks external requests, and checks approval, bidirectional chat and file downloads, notes, room search, same-tab reload, mobile layout, and room shutdown. Set `ZEROCONNECT_TEST_GUEST_HOST` to a private IPv4 address on the test computer to bind the guest listener to that interface. The integration suite independently checks the guest HTTPS certificate fingerprint.
 
-Run `python tests/browser/verify_room_calls.py` to exercise voice and video in two browsers with Chrome's simulated microphone and camera. This verifies that remote media arrives and that mute and hangup work. For a hardware check, repeat on two devices with trusted HTTPS and media permissions on the intended LAN.
+Run `python tests/browser/verify_room_calls.py` to exercise device preview, voice, video, screen sharing, and three-person group voice in Chrome. The screen test sends a controlled canvas through the production WebRTC path. The hardware check still needs physical browsers, a native screen picker, trusted HTTPS, and the intended LAN.
+
+GitHub Actions runs the automated suite on macOS, Windows, and Linux. The guest browser harness also covers a saved-room restart, private offers, the inbox, the study-pack download, and the live room chart.
 
 For a room demo, approve two guests on a reachable LAN. Assign a task to one guest, confirm it on their device, and export a ZIP with and without the transcript. Start an upload, disconnect briefly, reconnect in the same tab, and reselect the original file. Verify the final digest.
 

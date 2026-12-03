@@ -348,6 +348,17 @@ class Database:
                 SELECT substr(started_at,1,10) AS day, COUNT(*) AS count, state
                 FROM sessions WHERE started_at >= ? GROUP BY day,state ORDER BY day,state
             """)
+            connection_timing = rows("""
+                SELECT substr(started_at,1,10) AS day,
+                       COUNT(CASE WHEN julianday(connected_at) >= julianday(started_at) THEN 1 END) AS connection_samples,
+                       AVG(CASE WHEN julianday(connected_at) >= julianday(started_at)
+                           THEN (julianday(connected_at)-julianday(started_at))*86400 END) AS connect_seconds,
+                       COUNT(CASE WHEN julianday(ended_at) >= julianday(connected_at) THEN 1 END) AS session_samples,
+                       AVG(CASE WHEN julianday(ended_at) >= julianday(connected_at)
+                           THEN (julianday(ended_at)-julianday(connected_at))*86400 END) AS session_seconds
+                FROM sessions WHERE started_at >= ? AND connected_at IS NOT NULL
+                GROUP BY day ORDER BY day
+            """)
             transfer_sizes = rows("""
                 SELECT CASE WHEN size < 1024 THEN 'Under 1 KiB'
                             WHEN size < 1048576 THEN '1 KiB–1 MiB'
@@ -363,7 +374,8 @@ class Database:
         summary["total_messages"] = sum(row["count"] for row in message_days)
         summary["total_sessions"] = sum(row["count"] for row in connection_days)
         return {"summary": summary, "transfer_days": transfer_days, "message_days": message_days,
-                "connection_days": connection_days, "transfer_sizes": transfer_sizes, "recent_sessions": recent_sessions}
+                "connection_days": connection_days, "connection_timing": connection_timing,
+                "transfer_sizes": transfer_sizes, "recent_sessions": recent_sessions}
 
     def overview_metrics(self) -> dict[str, Any]:
         transfer = self._fetch_one("SELECT COUNT(*) AS total, SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS successful, SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, COALESCE(SUM(bytes_transferred),0) AS bytes, COALESCE(AVG(CASE WHEN status='completed' THEN average_bps END),0) AS avg_bps FROM transfers") or {}

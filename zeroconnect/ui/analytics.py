@@ -20,6 +20,21 @@ _OUTCOMES = {"Completed": "#75d5a7", "Failed": "#ff929f", "Rejected": "#efc57c"}
 
 def render(runtime) -> None:
     page_header("Analytics", "Review the performance and outcomes recorded by this device. Daily charts use UTC.")
+    session = runtime.guest.session
+    if session:
+        from .room_analytics import render as render_room
+        peer, room = st.tabs(["Direct peers", "Live browser room"], key="analytics-source", on_change="rerun")
+        if room.open:
+            with room:
+                render_room(session.host_snapshot())
+        if peer.open:
+            with peer:
+                _render_peers(runtime)
+    else:
+        _render_peers(runtime)
+
+
+def _render_peers(runtime) -> None:
     period = st.segmented_control("Date range", tuple(_PERIODS), default="30 days", key="zc-analytics-period")
     data = runtime.analytics_snapshot(_PERIODS[period or "30 days"])
     summary = data["summary"]
@@ -69,7 +84,33 @@ def render(runtime) -> None:
             panel_header("Message activity")
             _count_chart(data["message_days"], "direction", "Messages", "No messages in this range.")
     if data["recent_sessions"]:
+        _connection_timing(data["connection_timing"])
         _sessions(data["recent_sessions"], id_labels(runtime.list_peers()))
+
+
+def _connection_timing(rows: list[dict]) -> None:
+    with st.container(border=True):
+        panel_header("Session timing", "Daily averages from recorded connection and disconnect timestamps")
+        if not any(row["connection_samples"] for row in rows):
+            st.caption("Connected sessions will appear here.")
+            return
+        left, right = st.columns(2)
+        for col, field, samples, label in (
+            (left, "connect_seconds", "connection_samples", "Time to connect"),
+            (right, "session_seconds", "session_samples", "Connected session length"),
+        ):
+            with col:
+                data = [{"Date (UTC)": row["day"], "Seconds": row[field], "Samples": row[samples]}
+                        for row in rows if row[samples]]
+                st.caption(label)
+                if data:
+                    figure = px.line(data, x="Date (UTC)", y="Seconds", hover_data=["Samples"], markers=True,
+                                     color_discrete_sequence=_COLORS)
+                    _show(figure, label)
+                else:
+                    st.caption("No completed sessions in this range.")
+        st.download_button("Export session timing", data=pd.DataFrame(rows).to_csv(index=False),
+                           file_name="zeroconnect-session-timing.csv", mime="text/csv", on_click="ignore")
 
 
 def _show(figure: go.Figure, description: str) -> None:

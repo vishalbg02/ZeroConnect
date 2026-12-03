@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import http.client
-import io
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
-from pypdf import PdfReader
-from pypdf.errors import PyPdfError
+from .library import EXCERPT_CHARS, Source, index_document, rank_sources
 
 ACTIONS = {
     "Summarize": "Summarize the selected material with concise headings.",
@@ -23,14 +20,6 @@ _FORMAT = {
     "properties": {"answer": {"type": "string"}, "citations": {"type": "array", "items": {"type": "string"}}},
     "required": ["answer", "citations"],
 }
-_WORDS = re.compile(r"[^\W_]{3,}", re.UNICODE)
-_MAX_EXCERPT = 1400
-
-
-@dataclass(frozen=True)
-class Source:
-    label: str
-    text: str
 
 
 @dataclass(frozen=True)
@@ -69,36 +58,7 @@ def models() -> list[str]:
 
 
 def document_sources(name: str, data: bytes) -> list[Source]:
-    suffix = Path(name).suffix.lower()
-    if suffix == ".pdf":
-        try:
-            reader = PdfReader(io.BytesIO(data))
-            if reader.is_encrypted:
-                raise ValueError("Unlock the PDF before adding it to AI.")
-            pages = [(f"{name} · page {i}", page.extract_text() or "") for i, page in
-                     enumerate(reader.pages[:30], 1)]
-        except (PyPdfError, RecursionError, OSError) as error:
-            raise ValueError("This PDF could not be read.") from error
-    elif suffix in {".txt", ".md", ".csv"}:
-        try:
-            rows = data.decode("utf-8-sig").splitlines()
-        except UnicodeError as error:
-            raise ValueError("Save the document as UTF-8 text before using it with AI.") from error
-        pages = [(f"{name} · lines {i + 1}–{min(i + 24, len(rows))}", "\n".join(rows[i:i + 24]))
-                 for i in range(0, min(len(rows), 2400), 24)]
-    else:
-        raise ValueError("Choose a text PDF, TXT, Markdown, or CSV document.")
-    return [
-        Source(label if len(value) <= _MAX_EXCERPT else f"{label} · excerpt {i // _MAX_EXCERPT + 1}", value[i:i + _MAX_EXCERPT])
-        for label, value in pages for i in range(0, min(len(value.strip()), 12000), _MAX_EXCERPT)
-    ][:160]
-
-
-def _select_sources(sources: list[Source], query: str) -> list[Source]:
-    if not query:
-        return sources[:8]
-    terms = set(_WORDS.findall(query.casefold()))
-    return sorted(sources, key=lambda source: len(terms & set(_WORDS.findall(source.text.casefold()))), reverse=True)[:8]
+    return list(index_document(name, data).sources)
 
 
 def generate(model: str, action: str, question: str, sources: list[Source]) -> Draft:
@@ -111,8 +71,8 @@ def generate(model: str, action: str, question: str, sources: list[Source]) -> D
     info = _request("/api/show", {"model": model})
     if info.get("remote_host") or info.get("remote_model"):
         raise ValueError("Choose a local model with weights installed on this computer.")
-    excerpts = _select_sources(sources, question if action == "Ask documents" else "")
-    evidence = [{"id": f"S{i}", "label": source.label, "text": source.text[:_MAX_EXCERPT]}
+    excerpts = rank_sources(sources, question) if action == "Ask documents" else sources[:8]
+    evidence = [{"id": f"S{i}", "label": source.label, "text": source.text[:EXCERPT_CHARS]}
                 for i, source in enumerate(excerpts, 1)]
     result = _request("/api/chat", {
         "model": model,
@@ -137,7 +97,7 @@ def generate(model: str, action: str, question: str, sources: list[Source]) -> D
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise ValueError("The model returned an incomplete draft. Try again with fewer or shorter sources.") from error
     used = {item for item in citations if isinstance(item, str)}
-    references = tuple(source for entry, source in zip(evidence, excerpts) if entry["id"] in used)
+    references = tuple(Source(entry["label"], entry["text"]) for entry in evidence if entry["id"] in used)
     if action == "Ask documents" and not references:
         return Draft("I couldn’t find a supported answer in the selected excerpts.", ())
     return Draft(answer[:5400], references)

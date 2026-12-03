@@ -10,6 +10,8 @@ let failedPolls = 0;
 let view = "";
 let state = null;
 let search = null;
+let roomSection = "";
+let readChatThrough = 0;
 const rendered = new Map();
 
 if (fragment.has("host") || fragment.has("invite")) {
@@ -30,11 +32,13 @@ if (!token && sessionStorage.getItem(inviteKey)) {
 
 const roomSections = [...document.querySelectorAll(".room-nav button")];
 function openRoomSection(section) {
+  roomSection = section;
   for (const button of roomSections) {
     const selected = button.dataset.view === section;
     button.setAttribute("aria-pressed", String(selected));
     el(button.getAttribute("aria-controls")).hidden = !selected;
   }
+  if (state) renderInbox(state);
 }
 
 for (const button of roomSections) {
@@ -157,7 +161,7 @@ function renderFiles(files, viewer) {
   list.replaceChildren(...files.map((file) => {
     const item = create("li");
     item.append(create("strong", file.name), create("small",
-      `${file.mine ? "Shared by you" : `From ${file.author}`} · ${sizeLabel(file.size)} · ${file.status}`));
+      `${file.mine ? "Shared by you" : `From ${file.author}`} · ${sizeLabel(file.size)} · ${file.status}${file.private ? " · Private offer" : ""}`));
     if (file.download_count) item.append(create("small", `${file.download_count} download receipt${file.download_count === 1 ? "" : "s"}`));
     const controls = create("div", undefined, "file-actions");
     const review = (accept) => request("/api/review", {data: {id: file.id, accept}});
@@ -209,6 +213,21 @@ function renderMembers(members, viewer, host) {
     }));
   }
   options("note-assignee", "Unassigned", roster.map(({id, name}) => [name, id]));
+  const recipients = roster.filter(({id}) => id !== viewer);
+  if (changed("recipient-options", recipients.map(({id, name}) => [id, name]))) {
+    const list = el("recipient-options");
+    const selected = new Set([...list.querySelectorAll("input:checked")].map((input) => input.value));
+    list.replaceChildren(...recipients.map(({id, name}) => {
+      const label = create("label");
+      const input = create("input");
+      input.type = "checkbox";
+      input.value = id;
+      input.checked = selected.has(id);
+      label.append(input, document.createTextNode(name));
+      return label;
+    }));
+    if (!recipients.length) list.append(create("p", "Approve another participant before sending privately."));
+  }
 }
 
 function renderNotes(notes, viewer) {
@@ -223,6 +242,7 @@ function renderNotes(notes, viewer) {
     item.append(create("strong", row.title), create("small", [
       row.pinned && "Pinned", row.kind === "task" ? (row.done ? "Done" : "Task") : "Note",
       row.assigned_to && `Assigned to ${row.assigned_to}`, `From ${row.author}`,
+      row.due_date && `Due ${row.due_date}`,
     ].filter(Boolean).join(" · ")), create("p", row.body, "note-body"));
     const controls = create("div", undefined, "file-actions");
     const change = (operation) => request("/api/change-note", {data: {id: row.id, operation}});
@@ -234,6 +254,27 @@ function renderNotes(notes, viewer) {
     item.append(controls);
     return item;
   }));
+}
+
+function renderInbox(snapshot) {
+  const latest = snapshot.messages.at(-1)?.time || 0;
+  if (roomSection === "chat") readChatThrough = latest;
+  const unread = snapshot.messages.filter((row) => row.actor !== snapshot.viewer && row.time > readChatThrough).length;
+  const offers = snapshot.files.filter((file) => file.status === "offered");
+  const tasks = snapshot.notes.filter((row) => row.kind === "task" && !row.done && row.assignee === snapshot.viewer);
+  const count = unread + offers.length + tasks.length;
+  document.querySelector('[data-view="inbox"]').textContent = count ? `Inbox (${count})` : "Inbox";
+  if (!changed("inbox", [unread, offers, tasks])) return;
+  const rows = [];
+  function add(title, section) {
+    const row = create("li");
+    row.append(action(title, () => openRoomSection(section), true));
+    rows.push(row);
+  }
+  if (unread) add(`Open chat · ${unread} new`, "chat");
+  for (const offer of offers) add(`Review file · ${offer.name}`, "files");
+  for (const task of tasks) add(`Open task · ${task.title}`, "notes");
+  el("inbox").replaceChildren(...(rows.length ? rows : [create("li", "You’re caught up.")]));
 }
 
 function roomItems(snapshot) {
@@ -279,6 +320,7 @@ function waiting(title, detail, finished = false) {
     for (const list of ["messages", "files", "notes", "members", "search-results"]) el(list).replaceChildren();
     for (const id of ["message", "note-title", "note-body", "ai-question", "query", "file"]) el(id).value = "";
     search = null;
+    readChatThrough = 0;
     rendered.clear();
   }
 }
@@ -297,6 +339,7 @@ async function refresh() {
         renderMembers(next.members, next.viewer, next.host);
         renderNotes(next.notes, next.viewer);
         renderSearch(next);
+        renderInbox(next);
         show("workspace", "Connected on LAN", "online");
         publish(next);
         reflectPending();
@@ -333,6 +376,8 @@ function reflectPending() {
   if (uploading) return;
   const pending = pendingUpload();
   el("cancel-upload").hidden = !pending;
+  el("file-audience").disabled = !!pending;
+  el("recipient-field").disabled = !!pending;
   el("send-file").textContent = pending ? "Resume upload" : "Offer file";
   if (!pending) return;
   if (state?.files.some((file) => file.id === pending.id)) {
@@ -355,8 +400,12 @@ async function upload() {
   uploading = true;
   el("cancel-upload").hidden = true;
   try {
-    const upload = await request("/api/upload", {data: {name: file.name, size: file.size, id: pending?.id || ""}});
-    sessionStorage.setItem(uploadKey, JSON.stringify({id: upload.id, name: file.name, size: file.size, modified: file.lastModified}));
+    const restricted = pending ? pending.restricted : el("file-audience").value === "private";
+    const recipients = !pending && restricted
+      ? [...el("recipient-options").querySelectorAll("input:checked")].map((input) => input.value)
+      : null;
+    const upload = await request("/api/upload", {data: {name: file.name, size: file.size, id: pending?.id || "", recipients}});
+    sessionStorage.setItem(uploadKey, JSON.stringify({id: upload.id, name: file.name, size: file.size, modified: file.lastModified, restricted}));
     let offset = upload.offset;
     let result = upload;
     while (!result.complete) {
@@ -367,7 +416,7 @@ async function upload() {
     }
     sessionStorage.removeItem(uploadKey);
     el("file").value = "";
-    describeUpload("File offered to the room.");
+    describeUpload(restricted ? "Private file offer sent." : "File offered to the room.");
   } finally {
     uploading = false;
     reflectPending();
@@ -409,7 +458,7 @@ el("note-kind").addEventListener("change", () => {
 bindForm("add-note", async () => {
   const kind = el("note-kind").value;
   await request("/api/note", {data: {title: el("note-title").value, body: el("note-body").value,
-    kind, assignee: kind === "task" ? el("note-assignee").value : ""}});
+    kind, assignee: kind === "task" ? el("note-assignee").value : "", due_date: kind === "task" ? el("task-date").value : ""}});
   el("add-note").reset();
   el("assignee-field").hidden = true;
   el("add-note").closest("details").open = false;
@@ -433,6 +482,9 @@ bindForm("search", () => {
 });
 
 bindForm("upload", upload);
+el("file-audience").addEventListener("change", () => {
+  el("recipient-field").hidden = el("file-audience").value !== "private";
+});
 el("cancel-upload").addEventListener("click", operation(el("cancel-upload"), async () => {
   const pending = pendingUpload();
   if (!pending) return;

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Added guided hosting, a microphone and camera check, one-to-one screen sharing, and small-group voice.
+- Added opt-in local room snapshots, room inboxes, private file offers, due dates, and portable study packs.
+- Added a local document library with OCR and source previews.
+- Added live room analytics, direct-peer timing charts, CSV exports, and a cross-platform test matrix.
+
 ## 1.1.1
 
 - Added custom invite prefixes and join QR codes and links that fill in the one-use code.

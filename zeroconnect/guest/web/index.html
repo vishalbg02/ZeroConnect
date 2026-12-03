@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ZeroConnect · Room</title>
   <link rel="stylesheet" href="/guest.css">
+  <link rel="stylesheet" href="/call-workspace.css">
   <script defer src="/guest.js"></script>
   <script defer src="/calls.js"></script>
 </head>
@@ -47,6 +48,7 @@
         <button type="button" data-view="chat" aria-controls="chat-panel">Chat</button>
         <button type="button" data-view="calls" aria-controls="calls-panel">Voice &amp; video</button>
         <button type="button" data-view="files" aria-controls="files-panel">Files</button>
+        <button type="button" data-view="inbox" aria-controls="inbox-panel">Inbox</button>
         <button type="button" data-view="notes" aria-controls="notes-panel">Notes &amp; tasks</button>
         <button type="button" data-view="people" aria-controls="people-panel">People</button>
         <button type="button" data-view="search" aria-controls="search-panel">Search</button>
@@ -64,6 +66,11 @@
             </div>
           </form>
         </section>
+        <section id="inbox-panel" class="card" aria-labelledby="inbox-title" hidden>
+          <h2 id="inbox-title">Inbox</h2>
+          <p class="help">Your pending file offers, assigned tasks, and new chat activity.</p>
+          <ul id="inbox" class="item-list"></ul>
+        </section>
         <section id="notes-panel" class="card" aria-labelledby="notes-title" hidden>
           <h2 id="notes-title">Notes and tasks</h2>
           <details class="composer">
@@ -78,6 +85,8 @@
               <div id="assignee-field" hidden>
                 <label for="note-assignee">Assign to</label>
                 <select id="note-assignee"><option value="">Unassigned</option></select>
+                <label for="task-date">Due date (optional)</label>
+                <input id="task-date" type="date">
               </div>
               <button type="submit">Add to room</button>
             </form>
@@ -104,6 +113,12 @@
           <form id="upload">
             <label for="file">Choose a file</label>
             <input id="file" type="file" required>
+            <label for="file-audience">Send to</label>
+            <select id="file-audience"><option value="everyone">Everyone in the room</option><option value="private">Selected people</option></select>
+            <fieldset id="recipient-field" hidden>
+              <legend>Recipients</legend>
+              <div id="recipient-options"></div>
+            </fieldset>
             <div class="file-actions">
               <button class="secondary" type="submit" id="send-file">Offer file</button>
               <button class="quiet" type="button" id="cancel-upload" hidden>Discard pending upload</button>
