@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Made Shared Workspace the single product workflow. The host serves the participant browser locally, with no cloud relay, external asset, or internet requirement.
+- Added interface selection for offline or multi-adapter networks, a five-minute connection test, controlled listener moves, and refreshed host and participant language.
+- Added workspace-only screenshots, offline wheelhouse instructions, and cross-device campus-network troubleshooting.
+
 - Detect stale room addresses after a Wi-Fi change and move the guest listener without losing room content.
 - Show guest reachability, certificate, and network troubleshooting in the host dashboard.
 

@@ -48,7 +48,7 @@ def open_guest(page, invite: str) -> None:
         # The harness started this isolated listener itself.
         page.get_by_role("button", name="Advanced").click()
         page.locator("#proceed-link").click()
-    expect(page.get_by_role("heading", name="Join a guest session")).to_be_visible()
+    expect(page.get_by_role("heading", name="Join the workspace")).to_be_visible()
 
 
 def join_guest(page, host, name: str) -> None:
@@ -61,15 +61,15 @@ def join_guest(page, host, name: str) -> None:
 
 
 def start_room(host, guest_address: str, port: int) -> None:
-    host.get_by_role("textbox", name="This computer’s LAN IPv4 address").fill(guest_address)
     options = host.get_by_test_id("stExpander").filter(has_text="Network options")
-    port_input = options.get_by_role("spinbutton", name="Guest HTTPS port")
+    port_input = options.get_by_role("spinbutton", name="Workspace HTTPS port")
     if not port_input.is_visible():
         options.get_by_text("Network options", exact=True).click()
+    options.get_by_role("textbox", name="This computer’s LAN IPv4 address").fill(guest_address)
     port_input.fill(str(port))
-    host.get_by_role("button", name="Host a session").click()
+    host.get_by_role("button", name="Start workspace").click()
     host.get_by_role("tab", name="People & invite", exact=True).click()
-    expect(host.get_by_text("Invite a guest", exact=True)).to_be_visible()
+    expect(host.get_by_text("Invite people", exact=True)).to_be_visible()
 
 
 def create_invite(host, label: str) -> str:
@@ -108,6 +108,21 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
             call_link = host.get_by_role("link", name="Open voice & video")
             expect(call_link).to_be_visible()
             assert call_link.get_attribute("href").endswith("&view=calls")
+            # A host self-test must never be mistaken for a second device.
+            help_panel = host.get_by_test_id("stExpander").filter(has_text="Friend can’t open the link?")
+            help_panel.get_by_text("Friend can’t open the link?", exact=True).click()
+            help_panel.get_by_role("button", name="Create connection test link").click()
+            check_code = help_panel.get_by_test_id("stCode").locator("code").first
+            expect(check_code).to_contain_text(guest_address + "connection-check/")
+            diagnostic_context = browser.new_context(ignore_https_errors=True)
+            diagnostic_context.route("**/*", local_only)
+            diagnostic = diagnostic_context.new_page()
+            diagnostic.goto(check_code.inner_text().strip())
+            diagnostic.get_by_role("button", name="Confirm connection").click()
+            expect(diagnostic.get_by_role("heading", name="Opened on the host")).to_be_visible()
+            expect(help_panel.get_by_text("This computer confirmed the link.", exact=False)).to_be_visible(timeout=15000)
+            diagnostic_context.close()
+            help_panel.get_by_text("Friend can’t open the link?", exact=True).click()
             invite_link = create_invite(host, "study-group")
             code = parse_qs(urlsplit(invite_link).fragment)["invite"][0]
             assert invite_link == f"{guest_address}#invite={code}"
@@ -247,9 +262,9 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
                 summary = bundle.read("index.html")
                 assert b"2027-01-08" in summary and b"peer-feedback.txt" not in summary
 
-            host.get_by_role("button", name="End session", exact=True).click()
-            host.get_by_role("button", name="End room now", exact=True).click()
-            expect(host.get_by_role("button", name="Host a session")).to_be_visible(timeout=10000)
+            host.get_by_role("button", name="End workspace", exact=True).click()
+            host.get_by_role("button", name="Close workspace", exact=True).click()
+            expect(host.get_by_role("button", name="Start workspace")).to_be_visible(timeout=10000)
             expect(guest.get_by_role("heading", name="Host unreachable")).to_be_visible(timeout=14000)
             restart_host()
             host.goto(host_url)

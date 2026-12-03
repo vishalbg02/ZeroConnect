@@ -1,41 +1,23 @@
 # Security model
 
-ZeroConnect assumes each computer's local account and operating system are trusted. Peers on the LAN are potentially untrusted. The app protects peer transport and checks incoming content against application limits.
+The host computer is trusted. It serves the participant interface over HTTPS and controls admission, file storage and shared material. Participants do not need accounts or installed software. The local Streamlit dashboard at `127.0.0.1` grants administrative access to whoever can use it.
 
-## Device identity and transport
+## Joining and trust
 
-A device creates a persistent Ed25519 identity and self-signed TLS certificate in its local profile. The full trust fingerprint shown to users is the SHA-256 digest of the raw Ed25519 public key. It identifies the key across ordinary restarts.
+The host generates a certificate for the selected IPv4 address, or loads a configured certificate and key. The workspace listener requires TLS 1.2 or newer and negotiates HTTP/1.1 over that channel. With the temporary self-signed certificate, compare its SHA-256 fingerprint with the value on the host over an independent channel. For a managed deployment, use a certificate trusted by participant devices with the host IPv4 address in its subject alternative names. Keep the private key on the host.
 
-Peer sockets use TLS 1.3 through Python's `ssl` module and negotiate `zeroconnect/2` with ALPN. On the client, the server certificate must match the certificate presented in the identity exchange. Both peers sign their fresh handshake values and the TLS channel binding with their identity keys. This binds the peer identity proofs to the current TLS connection. Session tickets are disabled.
+The full invite includes a random one-use code in a URL fragment. The browser extracts it, fills the join form, and clears the fragment from the address bar. A recognizable prefix retains a random ending. Codes expire after ten minutes. A person who holds a valid code can request admission. The host approves or declines the displayed name. That name is self-reported. Confirm who is joining before approving.
 
-Discovery announcements are signed, and a valid signature establishes consistency with the advertised key. Trust comes from comparing the peer's full fingerprint and explicitly confirming it, or from a matching remembered pin. Supplying the full fingerprint in the manual connection form counts as local confirmation after the connection verifies it.
+Participants then use a session token. Removing a participant ends their access. The host call link carries a privileged token and should stay private. An invitation and the short-lived connection test are different links. The test grants no room access and requires explicit confirmation to register its HTTPS result.
 
-## First contact and identity changes
+## Content and files
 
-Compare the other user's full fingerprint over a channel you already trust, such as in person. Confirm the matching identity on each device. Both ends signal readiness after local confirmation or a match with a previously confirmed pin. The initial network address and discovery name can be misleading. A changed key for a known peer or trusted endpoint preserves the existing pin and is reported as a trust failure. Expect a changed fingerprint when the other device moves to a profile with a different key.
+The host can read messages and room files. The local account and disk protect stored data. Private offers limit application visibility to their sender and selected recipients. File size, request size, total storage, and member counts are bounded. The host stages files under generated names, sanitizes offered filenames and verifies the stored SHA-256 digest before serving downloads. Received files are never automatically executed.
 
-The upgrade clears trust flags from version 0.1.0 because that version could save an announcement fingerprint without a confirmation. Device keys and communication history remain in place.
+The workspace closes after two hours or when ended by the host. Browser downloads and exported study packs may remain on participants’ devices. Explicit snapshots retain room-wide material and optional recent chat, excluding private offers, access credentials, call signaling and download receipts. Keep the profile and private keys out of source control.
 
-Peers exchange application content only once both ends are ready. The protocol bounds frames, text to 4,096 characters, and file chunks to 64 KiB. Pending trust and inactive transfers have a 120-second timeout. Established sessions send a heartbeat every 15 seconds and close after 45 seconds without valid traffic. There is no plaintext fallback.
+## Media and AI
 
-## Transfer handling
+The server handles authenticated call signaling. WebRTC carries media between participants after call acceptance. Camera, microphone and screen capture require browser permission. An untrusted certificate can prevent those permissions.
 
-The receiver decides whether to accept a file. The sender's filename is untrusted and is converted to a safe local name. The receiver writes to a unique partial file in the download directory, checks the offered size and SHA-256, then publishes the verified data using a hard link that cannot overwrite an existing destination. The sender records completion after it receives the verification acknowledgement. The download filesystem must support hard links. Files are never executed by the application.
-
-## Local privacy
-
-TLS protects peer traffic in transit. The local Streamlit browser uses a loopback connection and shares the local application's permissions. Keep the Streamlit HTTP listener on loopback unless you deliberately put it behind an authenticated control surface.
-
-The device profile contains private identity material and local records. SQLite conversation history and received files can contain readable user data. Protect the account and disk, and keep the profile, credentials, files, databases, and logs out of source control. Operational activity and logs exclude message bodies and transferred content. Upgrading removes legacy message bodies from the live activity records. Backups and copies created by earlier versions can still contain them.
-
-## Browser guests
-
-The host can opt in to a separate HTTPS listener on one private IPv4 address. It serves only the guest workspace and its session API. A fresh self-signed certificate is scoped to the selected address. Verify its fingerprint with the host before using the invite. An invite expires after ten minutes and can be used once. The QR and share link carry the code in a URL fragment. The browser removes the fragment from the address bar after reading it. Share each QR or link privately. An optional custom prefix retains the same randomly generated suffix. The host approves the join before the guest can read or write messages and files.
-
-Guest exchange is separate from the native peer protocol. Approved members can read shared room content. Private file offers are visible through the app only to the sender and chosen recipients. The host computer still stores their bytes. Each recipient approves a download independently. The host checks the file digest before streaming, and links expire after 15 minutes or become unusable when the recipient is removed. The temporary room closes after two hours or on host shutdown or revocation. Explicit snapshots retain room-wide material on the host disk and exclude private offers, credentials, call data, and download receipts. Keep the guest listener on the intended LAN and protect the host profile and exported copies.
-
-The host browser link grants host-level room access. Share only the regular guest link or QR plus an individual guest code. WebRTC signaling is visible only to the two call participants through authenticated room endpoints. The browsers carry media directly on the LAN after the recipient accepts. The guest listener supports a custom trusted TLS certificate for browsers that require it for media permissions.
-
-The assistant connects to Ollama on loopback and runs on material selected by the host. Keep Ollama's cloud features disabled. Documents are untrusted input, so the assistant generates a draft without access to application tools. Source references point to the excerpts provided to the model. The host should check whether the excerpt supports the answer before sharing. Exporting a transcript or publishing a draft deliberately makes that content available to the selected recipients.
-
-Peer discovery exposes presence metadata on the LAN when enabled. Disable it if your environment requires manual connection or reduced visibility. The application authenticates device keys, and identity verification is the responsibility of the people comparing fingerprints.
+Ollama runs on host loopback with an installed model. Disable its cloud functionality for offline use. Documents are untrusted input. Check the generated draft and its cited excerpts before sharing it. Only the host can publish a draft to the workspace.

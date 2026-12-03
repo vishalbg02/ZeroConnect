@@ -1,64 +1,43 @@
 # ZeroConnect
 
-**Secure peer-to-peer collaboration and file exchange for CHRIST University students**
+**A local collaboration and file exchange platform for CHRIST University students**
 
 ## Abstract
 
-ZeroConnect lets students exchange messages and files directly between participating computers on a local network. A browser interface controls a local Python runtime on each device. Device fingerprints establish peer trust, TLS protects the connection, and SHA-256 verifies received files. Local SQLite records support operational analytics and troubleshooting.
+ZeroConnect lets a study group chat, make calls and exchange coursework on a local network. One student runs the host application. Classmates open a temporary HTTPS invite in a browser and request admission. The workspace can operate on an offline LAN, including a hotspot with a reachable host.
 
-## Introduction
+## Introduction and problem statement
 
-Students routinely exchange coursework, reports, and presentation materials. A direct local network can support that exchange when internet access or external storage is inconvenient. A usable implementation still needs to identify peers, verify their identity, request recipient consent, and make exchange failures understandable.
-
-## Problem statement
-
-A student should be able to locate another participating computer and exchange a file without a central storage account. The system must protect traffic in transit, require trust decisions for unknown device keys, and distinguish verified delivery from failed or rejected offers.
+Student teams often have a usable local connection when shared internet or cloud storage is unavailable. Requiring each participant to install software adds friction, particularly for phones and lab computers. The practical problem is to admit a group through a browser, protect traffic on the LAN, and make file delivery and connection failures understandable.
 
 ## Objectives
 
-- Discover participating devices and support manual IPv4 connection.
-- Require verified device identity before messaging and file exchange.
-- Let the receiver accept or decline a file offer.
-- Verify the received file's exact size and SHA-256 digest.
-- Preserve local history and calculate metrics from actual events.
-- Provide a browser workspace and practical diagnostics for a two-device demonstration.
+Provide individual invitations and host approval, recipient-controlled file exchange, chat, tasks, calls and optional offline document assistance. Use measured activity for analytics. Give the host evidence that a second device reached the workspace when a campus network behaves differently from a private hotspot.
 
 ## Proposed system
 
-Each computer runs Streamlit and a background peer runtime in the same process. Discovery supplies candidate addresses on the LAN. A direct TLS connection carries messages and file data, with application-level verification of the peer key. Users compare full fingerprints at first contact. Later connections can use the identity saved in the local profile.
-
-A browser room provides a second way to collaborate. One computer hosts the application and approves guests who join from a browser. Participants share messages, notes, tasks, and files. Voice and video use a direct WebRTC connection where the network permits it. An optional local Ollama model can answer document questions from selected excerpts and include source references.
+The host opens **Shared Workspace** in a local dashboard and starts the listener on a chosen network interface. The invitation carries a one-use code. After host approval, each browser receives access to shared material and its authorized file offers. A voice or video call uses local signaling and an accepted WebRTC connection between browsers.
 
 ## Methodology
 
-The system separates the browser interface, identity and transport, networking, transfer handling, and local persistence. Tests exercise both deterministic helpers and independent local runtimes. Loopback makes the peer workflow reproducible under test while keeping LAN broadcast and firewall behavior as separate verification concerns.
+Separate the host dashboard, workspace API, in-memory session state, temporary file storage, optional durable snapshots and participant web interface. Test backend transitions under automated workloads, then exercise complete workflows in isolated browser contexts. Record physical network reachability separately from loopback and browser test results.
 
-## Architecture and technology
+## Architecture and implementation
 
-Python provides thread management and IPv4 sockets. Streamlit renders the interface. The standard `ssl` module provides TLS 1.3 and Cryptography manages per-device Ed25519 identity. SQLite maintains local preferences, peer trust, messages, sessions, transfer records, and operational events. Pandas, NumPy, and Plotly support analysis and presentation. Pytest runs unit and integration tests. [Architecture](docs/ARCHITECTURE.md)
+Python and Streamlit provide the local dashboard. A background HTTPS listener uses TLS and a certificate matching the selected address. Bounded file uploads are hashed on the host, and stored bytes are checked before serving a download. SQLite holds host profile settings. Activity counters feed Plotly charts. The optional document assistant retrieves local text excerpts and uses an installed Ollama model on loopback. The host reviews drafts before sharing them. [Architecture](docs/ARCHITECTURE.md)
 
-## Implementation
+## Results
 
-The workspace provides Overview, Peers, Messages, File Transfers, Analytics, Activity, Diagnostics, and Settings. The sender offers a file with metadata. The recipient accepts or rejects it, and a successful exchange records the received size, digest, and timing. Existing files survive filename collisions. Metrics use recorded outcomes and measured timings. Fresh profiles show empty states.
+A host can open a workspace, issue an invitation and approve a browser participant. The submission includes captures from running workspaces showing admission, conversations, offered files, analytics and calls. The reproducible browser checks also exercise saved-room restoration, file acceptance and call media using simulated devices. [Screenshots](README.md#screenshots) · [Test methods](docs/TESTING.md)
 
-## Testing and results
+On macOS with Python 3.14.5, 62 automated tests passed. Chrome checked all five dashboard pages at four viewport widths. The participant workflow passed against both loopback and the Mac’s local IPv4 address with external browser requests blocked. Voice, video, screen sharing with a test canvas, and three-person group voice passed in separate Chrome contexts on the same Mac. A fresh Python environment also installed the runtime dependencies from a local wheelhouse with package indexes disabled.
 
-The automated suite checks configuration, identity, protocol framing, input validation, persistence, and analytics. The loopback tests cover direct TLS sessions, message exchange, file verification, rejection, name collisions, restart, and shutdown. See the [testing guide](docs/TESTING.md) for reproduction steps, browser checks, and platform instructions.
-
-On macOS 27.2.1 (Apple Silicon, Python 3.14.5), the automated suite passed 34 tests in four consecutive runs. Two independent Streamlit processes completed manual connection, two-sided fingerprint approval, bilateral messaging, file rejection, verified file acceptance, and a settings save and reload. An independent SHA-256 calculation matched the original and received copies. All eight pages rendered at 1440, 1024, 768, and 390 CSS pixels without main-content horizontal overflow. Two discovery listeners on the same Mac received each other's signed announcements using the default broadcast address. Cross-device LAN discovery remains unverified.
-
-The 1.1.0 verification passed 41 automated tests and repeated the direct-peer browser workflow. Chrome also exercised browser room approval, two-way chat and file exchange, and upload recovery after a reload. Two Chrome contexts on the same Mac used the private LAN interface to complete voice and video calls with simulated media devices. A locally installed Ollama model answered a document question and returned the corresponding page citation.
+During a reported campus trial, the host could serve the HTTPS page locally while the participant's browser timed out. The participant also reported a timeout on the port used by an earlier desktop implementation. The temporary alternate-port listener recorded the local check and no connection from another address. This establishes a failed campus attempt. Isolating the responsible network or endpoint policy requires evidence from the participant’s path.
 
 ## Limitations
 
-The system needs a reachable network path between devices. Broadcast discovery depends on local firewall and access point policy. First-contact identity verification depends on the users independently comparing the fingerprints. The local account can read conversation history and received files.
+All participants need a permitted route to the host. Calls additionally need trusted HTTPS, browser permissions and a direct media path. The host can access workspace data on its computer. A saved snapshot contains selected durable material. Temporary membership, activity counters and ongoing transfers do not survive closing the workspace.
 
-Windows and Linux are compatibility targets. Their real-device behavior should be verified with the provided checklist. Group messaging and resumable browser transfers are available within a live room. The system requires the room host to remain reachable and provides neither offline delivery nor an internet relay. Call participants need browsers that trust the HTTPS certificate and permit access to their media devices.
+## Conclusion and future scope
 
-## Conclusion
-
-The project demonstrates a direct student collaboration workflow that combines verified device trust, encrypted peer communication, receiver-approved file transfer, integrity checks, and evidence from local records.
-
-## Future scope
-
-Future work can expand physical-device and operating-system testing, simplify first-contact verification, and investigate transfer resume across room restarts and privacy-preserving local history.
+One host installation can support a study group on browsers using a reachable offline LAN. The next validation step is a physical matrix covering campus network segments, phone browsers and operating-system permission prompts, including real calls and file downloads on each intended network.

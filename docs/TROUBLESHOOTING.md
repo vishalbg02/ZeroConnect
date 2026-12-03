@@ -1,35 +1,33 @@
 # Troubleshooting
 
-## Guest room stops working after switching networks
+## A participant cannot open the workspace
 
-The guest QR links to the host’s current IPv4 address. If that address disappears, **Guest Session** warns that the old QR cannot reach the room. Select **Move room to current network**, then share the updated QR and verify its certificate fingerprint. If returning guests no longer have browser access on the new address, remove their old entry and invite them again.
+Share the full HTTPS invite from **Shared Workspace → People & invite**. The dashboard address beginning with `127.0.0.1` belongs to the host. On a phone, keep Wi-Fi connected if the operating system offers to switch to cellular because the network has no internet.
 
-If the updated address works on the host but another device on the college Wi-Fi times out, test with both devices on that Wi-Fi and ask campus IT whether the network permits direct connections to the host on TCP 8767. Internet access alone does not establish device-to-device reachability. If the guest sees a certificate warning, the device reached the listener. Check the fingerprint before continuing, and use a browser-trusted certificate for calls.
+On the host, open **Friend can’t open the link? → Create connection test link**. Have the other person open the link and press **Confirm connection**. The test lasts five minutes and grants no workspace access.
 
-## Peers do not appear
+| What happened | What to check |
+| --- | --- |
+| A different device confirmed the test | Send that participant a fresh individual invite, then approve their request. |
+| A certificate warning appeared | A TLS server responded. Compare the full certificate fingerprint with the host’s value before continuing. |
+| A TCP arrival or TLS handshake was observed | Some traffic reached the listener. Only the confirmation using the test link establishes that the testing browser got the page. |
+| Brave or Chrome timed out and the host observed no arrival | Compare the complete address and port. Check both devices’ network choice, VPN/proxy settings and the host's inbound firewall rule. Ask campus IT whether that participant can reach the host on TCP 8767 or the configured port. |
+| The join page opens but the invite fails | The code may be expired or used. Select **Create invite** and share the new link privately. |
 
-Check that both devices use the same private IPv4 network and have discovery enabled. Use **Diagnostics** to check the UDP discovery status and port. On campus or guest Wi-Fi, access points may suppress broadcasts or isolate clients. Try a manual connection to the other computer's private IPv4 address and active TCP port. When manual connection is also blocked, try another private LAN or hotspot.
+The same Wi-Fi name can serve separate networks or enforce client isolation. Offline collaboration requires a permitted route to the host. An approved lab LAN, local router or hotspot allowing local traffic can provide that route with internet disconnected.
 
-## Manual connection fails
+## The host changed networks
 
-Confirm the second app has initialized by opening its browser URL. Check its active TCP port in **Diagnostics** and allow that port through the host firewall on the intended private network. Use the current private IPv4 address rather than a public address. When running two instances on the same host, check that each has its own data directory and peer and browser ports.
+When the original address disappears, choose **Move room to current network** if the suggested address belongs to the intended network. To set another address or permitted port, open **Friend can’t open the link? → Change the room address or port**. The workspace retains its contents. Moving can interrupt calls and transfers and changes the browser origin. Share current invites, remove an old membership if its name is in use, and re-share private offers with the returning participant's new entry.
 
-## A peer is waiting for approval
+## The host cannot start the workspace
 
-Open **Peers** on both devices. Compare the full fingerprint shown on each pending request with the value independently shared from the other device's **Diagnostics**, then choose **Trust fingerprint**. Both peers must approve first contact for messages and files to become available.
+Open **Network options**. Pick this computer's active Wi-Fi or Ethernet IPv4 address and an available port. For a demonstration on one computer, use `127.0.0.1` with separate browser profiles. A second physical device needs the host's reachable LAN address.
 
-## An identity fingerprint changed
+On macOS, check Local Network permission and the firewall setting for the Python process. On Windows, check inbound permission on the intended private network profile. On Linux, check the inbound TCP rule for the selected interface and port. Scope any rule to the intended participants or subnet. Leave the Streamlit management port bound to loopback.
 
-Disconnect and confirm that the address, TCP port, and other device are correct. Compare the new fingerprint through a trusted independent channel before taking further action. A different data profile or re-created identity key can legitimately produce a different fingerprint. The existing local trust record should be preserved until you can verify the change.
+## Files, media and updates
 
-## The browser or listener port is in use
-
-Streamlit's browser port and the peer TCP port are separate. Change the browser port with `--server.port 8502`. To change the peer port, free the configured port or use a profile with an available bootstrap port, update **Settings**, and restart. Saved profile settings have priority over the bootstrap environment for supported preferences.
-
-## A transfer does not complete
-
-Check that both peers are connected and that the recipient accepted the offer. Check the recipient's size limit, writable download directory, and available storage. The download directory needs a filesystem that supports hard links, such as APFS, NTFS, or ext4. Try a download directory on the internal drive if an external drive rejects the final save. An interrupted transfer or failed integrity check should appear in transfer history. Re-offer the file after resolving the cause. The receiver preserves pre-existing files by choosing another filename on collision.
-
-## After updating the application
-
-Install the same release on both computers. Peer protocol version 2 is incompatible with version 1. Existing local profile data and identity material remain available to the updated app. Back up the data directory before upgrading a profile you need to retain. Backups created with an earlier release can retain legacy operational payloads.
+- **An upload paused.** Reconnect in the same tab while the workspace is open and reselect the original file. Check the file limit and host free space. Download links are time-limited. Accept the offer and request a fresh link if needed.
+- **Calls are unavailable.** Both people must open the browser call interface and permit media access. Check trusted HTTPS, camera/microphone permissions and the direct media path. A reachable chat page alone does not verify that browsers can exchange WebRTC media.
+- **Installing an update.** Save any workspace material you want to retain before stopping the host. Update the host code and dependencies, start the application and issue fresh invites. Participants use the host-served interface.

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ZeroConnect · Room</title>
+  <title>Shared Workspace · ZeroConnect</title>
   <link rel="stylesheet" href="/guest.css">
   <link rel="stylesheet" href="/call-workspace.css">
   <script defer src="/guest.js"></script>
@@ -13,20 +13,20 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
     <div class="brand"><span class="mark" aria-hidden="true">Z</span><strong>ZeroConnect</strong></div>
-    <p id="status" class="status" role="status">Guest access</p>
+    <p id="status" class="status" role="status">Workspace invitation</p>
   </header>
   <main id="main">
     <section id="welcome" class="welcome" aria-labelledby="welcome-title">
       <div class="intro">
-        <p class="tag">Local network</p>
-        <h1 id="welcome-title">Join a guest session</h1>
-        <p id="join-hint">Enter your name and the code shared by your host.</p>
+        <h1 id="welcome-title">Join the workspace</h1>
+        <p>Use the name your host will recognize. They’ll approve your request before you enter.</p>
       </div>
       <form id="join" class="card">
         <label for="display-name">Display name</label>
         <input id="display-name" required maxlength="40" autocomplete="nickname" placeholder="How others will see you">
         <label for="invite">Invite code</label>
-        <input id="invite" required maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste the code from your host">
+        <input id="invite" required maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste the code from your host" aria-describedby="join-hint">
+        <p id="join-hint" class="field-hint">Use the one-time code your host shared.</p>
         <button type="submit">Request to join</button>
       </form>
     </section>
@@ -40,8 +40,8 @@
     <p id="feedback" class="feedback" role="alert" hidden></p>
     <section id="workspace" hidden>
       <div class="intro workspace-intro">
-        <p class="tag">Shared room</p>
-        <h1 id="host"></h1>
+        <h1>Shared Workspace</h1>
+        <p id="host"></p>
         <p id="identity"></p>
       </div>
       <nav class="room-nav" aria-label="Room sections">

@@ -1,47 +1,35 @@
 # Architecture
 
-ZeroConnect supports two modes. Direct peers each run a Streamlit process and exchange traffic over a separate TLS connection. Browser rooms run one Streamlit process on the host and serve guests through an opt-in HTTPS listener on the host's LAN address.
+One host runs the application. Its loopback Streamlit dashboard administers the active workspace. Participants reach a separate HTTPS listener bound to a selected local IPv4 address. Closing a browser tab leaves the host process and workspace running.
 
 ```mermaid
 flowchart LR
-    A[Local browser] --- B[Streamlit views]
-    B --- C[Cached runtime]
-    C --- D[(Local SQLite)]
-    C --- E[Discovery and peer service]
-    E <-->|Signed UDP announcements| F[Other ZeroConnect instance]
-    E <-->|Direct TCP with TLS| F
-    E --- G[Receive directory]
+    Admin[Host browser] --- UI[Streamlit on loopback]
+    UI --- Runtime[Cached Python runtime]
+    Runtime --- DB[(Profile settings in SQLite)]
+    Runtime --- Room[Active workspace]
+    Room --- Storage[Temporary files and optional snapshots]
+    Room --- API[LAN HTTPS listener]
+    API --- A[Participant browser]
+    API --- B[Participant browser]
+    A <-->|WebRTC media| B
 ```
 
-## Runtime boundaries
+## Runtime and data
 
-- **UI.** `app.py` owns navigation and the process-scoped resource cache. `zeroconnect/ui/` renders pages and sends commands through the runtime.
-- **Runtime.** `zeroconnect/runtime.py` owns startup, shutdown, services, configuration, and the interface shared by UI sessions. The runtime keeps running across Streamlit reruns.
-- **Network.** `zeroconnect/network/` owns discovery, socket listeners, peer records and connections, and message and transfer transitions.
-- **Security.** `zeroconnect/security/` holds TLS settings, device identities, the authentication handshake, and bounded framing.
-- **Persistence.** `zeroconnect/db.py` manages SQLite transactions, query methods, and upgrades. Read and write operations are safe to call from the UI and worker threads.
-- **Metrics.** `zeroconnect/analytics.py` and the UI analytics page calculate summaries over stored outcomes, sizes, timings, and throughput.
+- `app.py` and `zeroconnect/ui/` implement Shared Workspace, Overview, Analytics, Settings and Diagnostics. Streamlit's resource cache reuses the runtime across UI reruns.
+- `zeroconnect/guest/addresses.py` inspects operating-system interface addresses. A local route selection or the available adapters can supply the suggested address even on networks without internet. The host can select or enter a different local address.
+- `zeroconnect/guest/server.py` owns the HTTPS listener, TLS certificate, bounded request handling, connection-test window, expiry and shutdown. A move first acquires the new listener, then releases the original. Participants rejoin at the new origin.
+- `zeroconnect/guest/session.py` owns invitations, admission, messages, tasks, file offers and per-recipient access. Participants use session tokens. Room files are staged on host storage under generated names.
+- `calls.py` handles invitations and signaling. Browser WebRTC transports media over a direct local route. The application has no public signaling dependency, STUN server or TURN relay.
+- The archive and study-pack modules copy eligible room material on the host's request. Reopened rooms get fresh membership and credentials. Old profile database records can remain on disk across upgrades.
+- `metrics.py` counts events in the active workspace and groups them into five-minute windows. Analytics uses those in-memory counts. Loading a snapshot restores selected content and starts fresh activity counters.
+- Local AI sends selected text to Ollama on loopback. Document extraction, lookup and optional OCR run on the host. The host reviews a draft before sharing it.
 
-The separate peer listener serves both initiating and receiving devices. Discovery advertises participating ZeroConnect instances and provides a candidate address. Manual connect is available when UDP broadcast is unavailable. Worker threads handle network activity independently of Streamlit page reruns.
+## File lifecycle
 
-The runtime bounds queued commands and acquires a profile lock before starting its listener. Each SQLite operation opens a scoped connection in WAL mode. File progress writes are throttled, while terminal transfer states commit immediately. TLS I/O serializes calls to the cryptographic socket and waits for readiness outside the lock.
+A participant selects a file and its recipients. The server enforces the workspace file and storage limits, hashes staged content and records the offer. Recipients can accept or decline independently. The server verifies stored content before serving it, and tracks downloads served. The browser controls saving the downloaded file. A server download count cannot confirm that the browser saved a copy to disk.
 
-## Peer and file lifecycle
+## Shutdown
 
-1. The local person selects a candidate or enters a manual endpoint. TCP and TLS establish the encrypted channel.
-2. The application protocol establishes the peer identity and compares it with the local trust record. New peers enter a confirmation state. Messaging and file operations are available to peers with an established session.
-3. A sender advertises transfer metadata. The receiving user accepts or rejects the offer. Acceptance causes the sender to transmit bounded file chunks.
-4. The receiving side validates length and SHA-256, saves the verified file, records the outcome, and acknowledges completion to the sender.
-5. Overview and Analytics read actual session and transfer records. Activity presents operational events. Diagnostics presents listener, discovery, and storage state.
-
-## Browser room
-
-The Streamlit runtime owns the room listener. The host issues a single-use code and approves each join request before the browser can fetch room data. The HTTPS listener serves a dedicated guest interface and never exposes Streamlit administration. The listener carries authenticated call signaling. WebRTC media passes directly between the two browsers, with no cloud service or relay. The local assistant runs through the host's loopback Ollama service and receives material selected by the host. Its output is a private draft until the host shares it.
-
-## Data ownership
-
-Browser room messages, membership, notes, tasks, aggregate telemetry, and call signaling are scoped to the active room. File data is staged in temporary host storage. The host can export a study pack or explicitly save a local room snapshot. Snapshots copy verified room-wide files and rehydrate a new room without prior access credentials. Room data does not enter the direct-peer SQLite history.
-
-SQLite stores settings, peer trust and last-seen information, session records, messages, transfer metadata, and operational events. Files remain in the configured download directory. Identity materials are stored separately under the device profile. Operational events exclude conversation bodies and file contents.
-
-Settings stored in SQLite are scoped to the configured profile. Bootstrapping through the environment chooses the data location and defaults. Listener and discovery changes take effect on restart so Diagnostics can distinguish saved settings from the active listener.
+Closing the workspace stops the listener and clears transient credentials, membership and room storage. Explicit snapshots, exported study packs and files people downloaded survive closure. The private host dashboard can start the next workspace.

@@ -27,7 +27,7 @@ if (fragment.has("host") || fragment.has("invite")) {
 
 if (!token && sessionStorage.getItem(inviteKey)) {
   el("invite").value = sessionStorage.getItem(inviteKey);
-  el("join-hint").textContent = "Invite code filled in. Enter your name to request access.";
+  el("join-hint").textContent = "Filled in from your invite link.";
 }
 
 const roomSections = [...document.querySelectorAll(".room-nav button")];
@@ -307,11 +307,11 @@ function renderSearch(snapshot) {
   }));
 }
 
-function waiting(title, detail, finished = false) {
+function waiting(title, detail, finished = false, label = "Reconnecting", connection = "offline") {
   el("waiting-title").textContent = title;
   el("waiting-copy").textContent = detail;
   el("back-to-join").hidden = !finished;
-  show("waiting", finished ? "Guest access" : "Reconnecting", finished ? "" : "offline");
+  show("waiting", finished ? "Workspace closed to you" : label, finished ? "" : connection);
   publish(null);
   if (finished) {
     token = "";
@@ -331,8 +331,8 @@ async function refresh() {
       const next = await request("/api/state");
       failedPolls = 0;
       if (next.status === "active") {
-        el("host").textContent = next.host;
-        el("identity").textContent = next.viewer === "host" ? "You’re hosting this room." : `Joined as ${next.guest}`;
+        el("host").textContent = `Hosted by ${next.host}`;
+        el("identity").textContent = next.viewer === "host" ? "Host controls" : `Joined as ${next.guest}`;
         el("file-limit").textContent = `Up to ${sizeLabel(next.file_limit)} per file. Each person approves their own download.`;
         renderMessages(next.messages, next.viewer);
         renderFiles(next.files, next.viewer);
@@ -346,12 +346,11 @@ async function refresh() {
       } else if (next.status === "declined") {
         waiting("Request declined", "Ask your host for a new invite if you still need to join.", true);
       } else {
-        waiting("Waiting for approval", "Your host needs to approve your request. You can leave this tab open.");
-        show("waiting", "Awaiting host approval");
+        waiting("Waiting for approval", "Keep this tab open. Your workspace will open as soon as the host approves you.", false, "Awaiting host approval", "");
       }
     } catch (error) {
       if (error.status === 403) {
-        waiting("Session ended", "Ask the host for a new invite.", true);
+        waiting("Access ended", "Ask the host for a new invite.", true);
       } else if (++failedPolls >= 2) {
         waiting("Host unreachable", "Check that both devices are on the same network. We’ll keep trying.");
       }
@@ -441,7 +440,7 @@ bindForm("join", async () => {
   sessionStorage.setItem(tokenKey, token);
   sessionStorage.removeItem(inviteKey);
   el("invite").value = "";
-  el("join-hint").textContent = "Enter your name and the code shared by your host.";
+  el("join-hint").textContent = "Use the one-time code your host shared.";
   openRoomSection("chat");
   show("waiting", "Awaiting host approval");
 });
@@ -495,9 +494,9 @@ el("cancel-upload").addEventListener("click", operation(el("cancel-upload"), asy
 }));
 el("back-to-join").addEventListener("click", () => {
   report("");
-  show("welcome", "Guest access");
+  show("welcome", "Workspace invitation");
   el("invite").focus();
 });
 
-if (token) show("waiting", "Checking session");
+if (token) show("waiting", "Opening workspace");
 refresh();

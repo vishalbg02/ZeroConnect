@@ -77,7 +77,7 @@ def test_guest_approval_and_file_round_trip():
 
     try:
         status, html = request("GET", "/")
-        assert status == 200 and b"Join a guest session" in html
+        assert status == 200 and b"Join the workspace" in html
         assert request("GET", "/settings")[0] == 404
         assert request("GET", "/api/state")[0] == 403
         invite = json.dumps({"name": "Guest", "invite": session.invite})

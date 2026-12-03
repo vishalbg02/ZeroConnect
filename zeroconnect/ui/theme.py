@@ -13,5 +13,5 @@ def brand() -> None:
     st.html(
         '<div class="zc-brand"><span class="zc-brand-mark" aria-hidden="true">Z</span>'
         '<div><div class="zc-brand-name">ZeroConnect</div>'
-        '<div class="zc-brand-context">Peer workspace</div></div></div>'
+        '<div class="zc-brand-context">Host dashboard</div></div></div>'
     )

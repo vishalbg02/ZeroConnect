@@ -383,10 +383,16 @@ class Runtime:
         self.stop()
 
 
-def create_runtime(config: AppConfig | None = None) -> Runtime:
+def create_runtime(config: AppConfig | None = None, *, guest_only: bool = False) -> Runtime:
+    """Create a runtime, optionally with the browser room as its sole transport.
+
+    The Streamlit product uses ``guest_only=True`` so it never opens the legacy
+    peer or discovery listeners. The default preserves the direct service for
+    library callers and migration tests.
+    """
     resolved = config or load_config()
     runtime = Runtime(resolved)
-    from .network.service import NetworkService
-
-    runtime.register_component("network", NetworkService(runtime.config, runtime))
+    if not guest_only:
+        from .network.service import NetworkService
+        runtime.register_component("network", NetworkService(runtime.config, runtime))
     return runtime

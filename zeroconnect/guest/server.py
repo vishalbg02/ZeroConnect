@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
+import secrets
 import socket
 import ssl
 import threading
@@ -15,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 
@@ -23,25 +26,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from .addresses import is_lan_address, suggested_address
 from .session import CHUNK_LIMIT, SESSION_SECONDS, GuestAccessError, GuestSession
 
-_LAN_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
-))
 DEFAULT_GUEST_PORT = 8767
-
-
-def suggested_address() -> str:
-    """Ask the OS for the routed interface without sending a datagram."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
-            connection.connect(("192.0.2.1", 9))
-            address = ipaddress.IPv4Address(connection.getsockname()[0])
-            if any(address in network for network in _LAN_NETWORKS):
-                return str(address)
-    except OSError:
-        pass
-    return ""
 
 
 def _tls_context(address: ipaddress.IPv4Address) -> tuple[ssl.SSLContext, str, bytes]:
@@ -86,7 +74,7 @@ def _tls_context(address: ipaddress.IPv4Address) -> tuple[ssl.SSLContext, str, b
 
 def _validate_address(host: str) -> ipaddress.IPv4Address:
     address = ipaddress.IPv4Address(host.strip())
-    if address != ipaddress.IPv4Address("127.0.0.1") and not any(address in network for network in _LAN_NETWORKS):
+    if address != ipaddress.IPv4Address("127.0.0.1") and not is_lan_address(address):
         raise ValueError("Choose this computer’s private LAN IPv4 address.")
     return address
 
@@ -98,6 +86,63 @@ def _is_assigned(host: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def _validate_port(port: int) -> None:
+    if type(port) is not int or (port != 0 and not 1024 <= port <= 65535):
+        raise ValueError("Choose a workspace port between 1024 and 65535.")
+
+
+_CHECK_PATH = "/connection-check/"
+_CHECK_SECONDS = 300
+
+
+class _ConnectionCheck:
+    """One expiring observation window per listener. Retains no client addresses."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.path = ""
+        self.deadline = 0.0
+        self.state = "waiting"
+        self.tcp_seen = self.tls_seen = False
+
+    def start(self) -> None:
+        with self.lock:
+            self.path = _CHECK_PATH + secrets.token_urlsafe(24)
+            self.deadline = time.monotonic() + _CHECK_SECONDS
+            self.state = "waiting"
+            self.tcp_seen = self.tls_seen = False
+
+    def snapshot(self, origin: str) -> dict | None:
+        with self.lock:
+            if not self.path:
+                return None
+            remaining = max(0, math.ceil(self.deadline - time.monotonic()))
+            state = self.state if remaining or self.state == "reached" else "expired"
+            return {"url": origin + self.path, "state": state, "seconds_left": remaining,
+                    "tcp_seen": self.tcp_seen, "tls_seen": self.tls_seen}
+
+    def observe(self, source: str, *, tls: bool) -> None:
+        with self.lock:
+            if self.deadline <= time.monotonic() or (self.tls_seen if tls else self.tcp_seen):
+                return
+            if not ipaddress.IPv4Address(source).is_loopback and not _is_assigned(source):
+                if tls:
+                    self.tls_seen = True
+                else:
+                    self.tcp_seen = True
+
+    def visit(self, path: str, source: str, *, confirm: bool) -> str | None:
+        with self.lock:
+            if self.deadline <= time.monotonic() or self.path != path:
+                return None
+            if not confirm:
+                return "waiting"
+            local = ipaddress.IPv4Address(source).is_loopback or _is_assigned(source)
+            if not local or self.state != "reached":
+                self.state = "local" if local else "reached"
+            return "local" if local else "reached"
 
 
 class GuestServer:
@@ -115,11 +160,10 @@ class GuestServer:
     def start(self, host: str, port: int, name: str, limit: int, *,
               restore: Callable[[GuestSession], None] | None = None) -> None:
         address = _validate_address(host)
-        if type(port) is not int or (port != 0 and not 1024 <= port <= 65535):
-            raise ValueError("Choose a guest port between 1024 and 65535.")
+        _validate_port(port)
         with self._lock:
             if self.session is not None:
-                raise RuntimeError("End the current guest session first.")
+                raise RuntimeError("Close the current workspace first.")
             tls, fingerprint, certificate = _tls_context(address)
             session = GuestSession(name, limit)
             try:
@@ -152,17 +196,33 @@ class GuestServer:
             address = self._server.server_address[0] if self._server else ""
         return address, bool(address and _is_assigned(address))
 
-    def move(self, host: str) -> None:
+    def start_connection_check(self) -> None:
+        with self._lock:
+            if self._server is None:
+                raise ValueError("Start a workspace before testing a connection.")
+            self._server.check.start()
+
+    def connection_check(self) -> dict | None:
+        with self._lock:
+            return self._server.check.snapshot(self.url) if self._server else None
+
+    def move(self, host: str, port: int | None = None) -> None:
         """Replace the listener without clearing the room or extending its lifetime."""
         address = _validate_address(host)
         with self._lock:
             old, thread = self._server, self._thread
             if old is None or thread is None or self.session is None:
                 raise ValueError("Start a room before changing its address.")
-            if str(address) == old.server_address[0]:
+            port = old.server_port if port is None else port
+            _validate_port(port)
+            same_address = str(address) == old.server_address[0]
+            if same_address and port == old.server_port:
                 return
-            tls, fingerprint, certificate = _tls_context(address)
-            new = _Listener((str(address), old.server_port), tls, self.session)
+            if same_address:
+                tls, fingerprint, certificate = old.tls, self.fingerprint, self.certificate
+            else:
+                tls, fingerprint, certificate = _tls_context(address)
+            new = _Listener((str(address), port), tls, self.session)
             try:
                 self._activate(new, fingerprint, certificate)
             except BaseException:
@@ -206,6 +266,7 @@ class _Listener(ThreadingHTTPServer):
         self.origin = f"https://{self.authority}"
         self.tls = tls
         self.session = session
+        self.check = _ConnectionCheck()
         self.connections = threading.BoundedSemaphore(12)
         self.upload = threading.Lock()
         self._clients_lock = threading.Lock()
@@ -215,7 +276,10 @@ class _Listener(ThreadingHTTPServer):
     def server_bind(self) -> None:
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # HTTPServer normally performs a reverse DNS lookup during bind. The
+        # workspace uses a numeric origin and can start without a DNS server.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, address):
         if not self.connections.acquire(blocking=False):
@@ -236,7 +300,9 @@ class _Listener(ThreadingHTTPServer):
                 request.settimeout(4)
                 client = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
                 self._clients.add(client)
+            self.check.observe(address[0], tls=False)
             client.do_handshake()
+            self.check.observe(address[0], tls=True)
             self.finish_request(client, address)
         except OSError:
             pass
@@ -283,10 +349,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        check_page = self.path.startswith(_CHECK_PATH)
+        self.send_header("Referrer-Policy", "same-origin" if check_page else "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Permissions-Policy", "camera=(self), microphone=(self)")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        form_action = "'self'" if check_page else "'none'"
+        self.send_header("Content-Security-Policy", f"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action {form_action}")
         self.send_header("Connection", "close")
 
     def _reply(self, status: int, kind: str, body: bytes) -> None:
@@ -299,10 +367,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _check_request(self) -> None:
         if self.headers.get("Host") != self.server.authority:
-            raise GuestAccessError("Open the guest address shared by the host.")
+            raise GuestAccessError("Open the workspace link shared by the host.")
         origin = self.headers.get("Origin")
         if origin is not None and origin != self.server.origin:
-            raise GuestAccessError("Open the guest workspace directly in your browser.")
+            raise GuestAccessError("Open the workspace directly in your browser.")
 
     def _body(self, limit: int) -> bytes:
         lengths = self.headers.get_all("Content-Length", [])
@@ -349,8 +417,35 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self._dispatch(self._get)
 
+    def _connection_check_page(self, *, confirm: bool) -> None:
+        if confirm:
+            self._body(0)
+        result = self.server.check.visit(self.path, self.client_address[0], confirm=confirm)
+        action = ""
+        if result is None:
+            status, title = 404, "This check has ended"
+            detail = "Ask the host for a new connection check link."
+        elif result == "waiting":
+            status, title = 200, "Can your browser reach the room?"
+            detail = "Press the button to let the host know this page opened on your device."
+            action = '<form method="post"><button type="submit">Confirm connection</button></form>'
+        elif result == "local":
+            status, title = 200, "Opened on the host"
+            detail = "Open this link on the other device to test its connection."
+        else:
+            status, title = 200, "Connection confirmed"
+            detail = "Ask the host for the room invitation to join."
+        page = (f'<!doctype html><html lang="en"><meta charset="utf-8">'
+                f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<title>{title} · ZeroConnect</title><link rel="stylesheet" href="/guest.css">'
+                f'<main id="main"><section class="welcome"><div><h1>{title}</h1><p>{detail}</p>'
+                f'{action}</div></section></main></html>')
+        self._reply(status, "text/html; charset=utf-8", page.encode())
+
     def _get(self) -> None:
-        if self.path in _STATIC:
+        if self.path.startswith(_CHECK_PATH):
+            self._connection_check_page(confirm=False)
+        elif self.path in _STATIC:
             filename, content_type = _STATIC[self.path]
             self._reply(200, content_type, (_WEB / filename).read_bytes())
         elif self.path == "/api/state":
@@ -406,6 +501,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self.session.mark_downloaded(actor, offer.id)
 
     def _post(self) -> None:
+        if self.path.startswith(_CHECK_PATH):
+            self._connection_check_page(confirm=True)
+            return
         token = self._token()
         if self.path.startswith("/api/chunk/"):
             self.session.authorize_upload(token)

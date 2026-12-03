@@ -116,7 +116,7 @@ class GuestSession:
             return "host"
         member = self._members.get(token)
         if member is None or member.status == "removed":
-            raise GuestAccessError("This guest access has ended. Ask the host for a new invite.")
+            raise GuestAccessError("Your workspace access has ended. Ask the host for a new invite.")
         if approved and member.status != "active":
             raise GuestAccessError("Wait for the host to approve your request.")
         member.seen = time.monotonic()
