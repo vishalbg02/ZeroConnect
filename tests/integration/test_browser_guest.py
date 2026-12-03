@@ -138,7 +138,8 @@ def test_custom_invites_are_unique_single_use_and_still_require_approval():
 
 def test_expired_and_declined_invites_cannot_open_workspace():
     expired = GuestSession("Host", 1024)
-    expired.created -= INVITE_SECONDS
+    # Move beyond the deadline so this test is independent of clock resolution.
+    expired.created -= INVITE_SECONDS + 1
     assert expired.host_snapshot()["status"] == "expired"
     with pytest.raises(GuestAccessError):
         expired.join("Guest", expired.invite)
