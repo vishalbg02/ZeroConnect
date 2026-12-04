@@ -33,15 +33,19 @@ def render(runtime) -> None:
     active = [member for member in members if member["status"] == "active"]
     st.html("<style>.st-key-room-call-entry a { color: #0b1a22; }</style>")
     overview, calls, end = st.columns([3, 2, 1.4], vertical_alignment="center")
+    address, assigned = guest.address_status()
     count = sum(member["id"] != "host" for member in active)
-    overview.html(status_html(f"Workspace open · {count} approved", "success"))
+    if assigned:
+        overview.html(status_html(f"Workspace open · {count} approved", "success"))
+    else:
+        overview.html(status_html("Workspace needs a network", "warning"))
     host_calls = urlencode({"host": session.browser_host_token, "view": "calls"})
     with calls.container(key="room-call-entry"):
         st.link_button("Open voice & video", f"{guest.url}/#{host_calls}", type="primary", width="stretch",
-                       icon=":material/video_call:",
+                       icon=":material/video_call:", disabled=not assigned,
                        help="Opens your private host call screen. Share only the guest invite.")
     st.caption(f"Temporary room · about {max(1, (snapshot['seconds_remaining'] + 59) // 60)} min remaining")
-    _room_address(guest)
+    _room_address(guest, address, assigned)
     with end:
         with st.popover("End workspace", width="stretch"):
             st.write("Closing disconnects everyone and clears this workspace. Save a copy first to keep shared material.")
@@ -50,7 +54,7 @@ def render(runtime) -> None:
                 st.session_state.pop("room_ai_state", None)
                 st.rerun()
 
-    _live_join_requests(guest, session, [entry["code"] for entry in snapshot["invites"]], guest.url)
+    _live_join_requests(guest, session, [entry["code"] for entry in snapshot["invites"]], guest.url, assigned)
 
     room, inbox, chat, notes, files, ai, analytics = st.tabs(
         ["People & invite", "Inbox", "Chat", "Notes & tasks", "Files", "Local AI", "Room analytics"],
@@ -58,7 +62,10 @@ def render(runtime) -> None:
     )
     if room.open:
         with room:
-            _invite(guest, session, snapshot["invites"])
+            if assigned:
+                _invite(guest, session, snapshot["invites"])
+            else:
+                st.info("Move the workspace to an active network to share an invite.")
             _people(session, members)
             st.button("Refresh room", key="guest-refresh-room")
             _search(snapshot)
@@ -83,50 +90,52 @@ def render(runtime) -> None:
             _live_analytics(session)
 
 
-@st.fragment(run_every="5s")
-def _room_network_alert(guest) -> None:
-    current, assigned = guest.address_status()
-    if not current:
-        return
-    detected = suggested_address()
-    if assigned and current == "127.0.0.1":
-        st.info("This room is on localhost. Other devices need an invite using this computer’s Wi-Fi address.")
-    elif not assigned:
-        st.warning(f"This computer no longer has {current}. The current QR and link cannot reach this room.")
-    if (not assigned or current == "127.0.0.1") and detected and detected != current:
-        if st.button("Move room to current network", type="primary", help=f"Use {detected} for the workspace."):
-            _move_room(guest, detected)
-
-
-def _room_address(guest) -> None:
-    _room_network_alert(guest)
+def _room_address(guest, current: str, assigned: bool) -> None:
+    if not assigned:
+        st.warning(f"This workspace’s address ({current}) is no longer active. Room content is still on this computer.")
+    elif current == "127.0.0.1":
+        st.info("This workspace is on localhost. For another device to join, move it to your shared Wi-Fi or Ethernet network.")
+    else:
+        st.caption(f"Workspace address · {guest.url}")
+    if not assigned or current == "127.0.0.1":
+        detected = suggested_address()
+        if detected and detected != current:
+            if st.button("Move room to current network", type="primary", help=f"Use {detected} for the workspace."):
+                _move_room(guest, detected)
     help_panel = st.expander("Friend can’t open the link?", icon=":material/wifi_find:",
                              key="guest-network-help", on_change="rerun")
     if not help_panel.open:
         return
-    current, _ = guest.address_status()
     port = urlsplit(guest.url).port
     if not current or not port:
         st.rerun()
     with help_panel:
-        st.write("Connect the guest device to the same Wi-Fi and paste the full HTTPS link into its browser’s address bar.")
-        _friend_connection_check(guest)
+        st.write("Use the complete HTTPS link, including its port, in the participant’s browser.")
+        if assigned:
+            _friend_connection_check(guest)
+        else:
+            st.info("Move the workspace before testing from another device.")
         st.markdown("**What does your friend see?**")
         st.markdown(
             "- **Certificate warning** · Compare the SHA-256 fingerprint in the guest browser with the one under "
             "**Verify the local HTTPS certificate**. Stop if they differ.\n"
             "- **Join page, but the code failed** · Create a fresh invite. Each code works once.\n"
-            f"- **Site not found or timed out** · Check the host Wi-Fi address and port ({current}:{port}). "
-            "On campus, ask IT whether the two devices can reach one another on this TCP port. "
-            "A hotspot that allows local connections also works offline."
+            "- **Site not found or timed out** · Check that both devices are on the intended network. "
+            "Use the Windows TCP check below to see if the connection works outside the browser."
         )
-        with st.expander("Change the room address or port"):
+        if assigned and current != "127.0.0.1":
+            with st.expander("Windows TCP check"):
+                st.write("Run this in PowerShell on the Windows device that cannot join.")
+                st.code(f"Test-NetConnection {current} -Port {port}", language="powershell", wrap_lines=True)
+                st.caption("Wait for TcpTestSucceeded. A missing ping reply alone is inconclusive. "
+                           "If the TCP result is False, ask campus IT whether devices can reach each other on this port.")
+        with st.expander("Change the room address or port", expanded=not assigned):
             st.caption("Use this computer’s Wi-Fi or Ethernet address and a port allowed on your network. "
                        "Moving disconnects guests and interrupts active calls and transfers. Room content stays on the host.")
             st.caption("After a move, send fresh invites. Remove a guest’s old entry under People if their name is already in use. "
                        "Private files addressed to their old entry must be shared with them again.")
             with st.form(f"room-network-change-{current}-{port}", border=False):
-                address = st.text_input("Local IPv4 address", value=current, max_chars=15)
+                address = _network_address(local_addresses(), current, "Local IPv4 address")
                 new_port = st.number_input("Room HTTPS port", min_value=1024, max_value=65535, value=port,
                                            disabled=not hasattr(guest, "connection_check"))
                 if st.form_submit_button("Apply address and port"):
@@ -195,10 +204,11 @@ def _move_room(guest, address: str, port: int | None = None) -> None:
 
 
 @st.fragment(run_every="2s")
-def _live_join_requests(guest, session, displayed_invites: list[str], displayed_url: str) -> None:
+def _live_join_requests(guest, session, displayed_invites: list[str], displayed_url: str, assigned: bool) -> None:
     current = session.host_snapshot()
     if (guest.session is not session or guest.url != displayed_url
-            or displayed_invites != [entry["code"] for entry in current["invites"]]):
+            or displayed_invites != [entry["code"] for entry in current["invites"]]
+            or guest.address_status()[1] != assigned):
         st.rerun()
     for member in current["members"]:
         if member["status"] == "waiting":
@@ -208,6 +218,21 @@ def _live_join_requests(guest, session, displayed_invites: list[str], displayed_
 @st.fragment(run_every="2s")
 def _live_analytics(session) -> None:
     room_analytics.render(session.host_snapshot())
+
+
+def _network_address(adapters: dict[str, str], current: str, label: str) -> str:
+    if len(adapters) < 2:
+        return st.text_input(label, value=current or next(iter(adapters), ""), placeholder="192.168.1.42",
+                             max_chars=15, help="Use this computer’s Wi-Fi or Ethernet IPv4 address.")
+    addresses = list(adapters)
+    selected = st.selectbox(
+        "Host network", addresses, index=addresses.index(current) if current in addresses else None,
+        placeholder="Choose a network", format_func=lambda ip: f"{adapters[ip]} · {ip}",
+        help="Choose the Wi-Fi or Ethernet network your participants use.",
+    )
+    manual = st.text_input(label, max_chars=15, placeholder=selected or "192.168.1.42",
+                           help="Optional override. Leave blank to use the selected network.")
+    return manual.strip() or selected or ""
 
 
 def _start(runtime) -> None:
@@ -234,23 +259,7 @@ def _start(runtime) -> None:
                 st.caption(f"{saved[selected].files} files · reopening creates fresh guest invites.")
         with st.form("guest-start", border=False):
             with st.expander("Network options", expanded=not bool(detected)):
-                if len(adapters) > 1:
-                    addresses = list(adapters)
-                    selected_address = st.selectbox(
-                        "Host network", addresses,
-                        index=addresses.index(detected) if detected in addresses else None,
-                        placeholder="Choose a network",
-                        format_func=lambda ip: f"{adapters[ip]} · {ip}",
-                        help="Choose the Wi-Fi or Ethernet network your classmates use.",
-                    )
-                    manual_address = st.text_input("This computer’s LAN IPv4 address", max_chars=15,
-                                                   placeholder=selected_address or "192.168.1.42",
-                                                   help="Optional override. Leave blank to use the selected network.")
-                    address = manual_address.strip() or selected_address or ""
-                else:
-                    address = st.text_input("This computer’s LAN IPv4 address", value=detected or next(iter(adapters), ""),
-                                            placeholder="192.168.1.42", max_chars=15,
-                                            help="Use this computer’s Wi-Fi or Ethernet IPv4 address.")
+                address = _network_address(adapters, detected, "This computer’s LAN IPv4 address")
                 port = st.number_input("Workspace HTTPS port", min_value=1024, max_value=65535, value=DEFAULT_GUEST_PORT)
             started = st.form_submit_button("Start workspace", type="primary", icon=":material/add:")
         st.caption("Works offline on Wi-Fi, Ethernet, and hotspots that allow devices to reach each other.")

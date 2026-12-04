@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show the live HTTPS endpoint and a Windows TCP diagnostic using the exact configured port. Hide invites while the host address is no longer active.
 - Made Shared Workspace the single product workflow. The host serves the participant browser locally, with no cloud relay, external asset, or internet requirement.
 - Added interface selection for offline or multi-adapter networks, a five-minute connection test, controlled listener moves, and refreshed host and participant language.
 - Added workspace-only screenshots, offline wheelhouse instructions, and cross-device campus-network troubleshooting.

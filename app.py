@@ -55,7 +55,12 @@ def main() -> None:
         session = runtime.guest.session
         name = session.host if session else runtime.get_config().display_name
         st.html(f'<div class="zc-sidebar-device">{text(name)}</div>')
-        st.html(status_html("Workspace open", "success") if session else status_html("Workspace closed"))
+        if not session:
+            st.html(status_html("Workspace closed"))
+        elif not runtime.guest.address_status()[1]:
+            st.html(status_html("Network change needed", "warning"))
+        else:
+            st.html(status_html("Workspace open", "success"))
 
     groups = {}
     routes = {}

@@ -108,9 +108,15 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
             call_link = host.get_by_role("link", name="Open voice & video")
             expect(call_link).to_be_visible()
             assert call_link.get_attribute("href").endswith("&view=calls")
+            if guest_host != "127.0.0.1":
+                expect(host.get_by_text(f"Workspace address · {guest_address.rstrip('/')}", exact=True)).to_be_visible()
             # A host self-test must never be mistaken for a second device.
             help_panel = host.get_by_test_id("stExpander").filter(has_text="Friend can’t open the link?")
             help_panel.get_by_text("Friend can’t open the link?", exact=True).click()
+            if guest_host != "127.0.0.1":
+                windows_check = help_panel.get_by_test_id("stExpander").filter(has_text="Windows TCP check")
+                windows_check.get_by_text("Windows TCP check", exact=True).click()
+                expect(windows_check.locator("code")).to_have_text(f"Test-NetConnection {guest_host} -Port {guest_port}")
             help_panel.get_by_role("button", name="Create connection test link").click()
             check_code = help_panel.get_by_test_id("stCode").locator("code").first
             expect(check_code).to_contain_text(guest_address + "connection-check/")
