@@ -121,14 +121,17 @@ def _room_address(guest, current: str, assigned: bool) -> None:
             "**Verify the local HTTPS certificate**. Stop if they differ.\n"
             "- **Join page, but the code failed** · Create a fresh invite. Each code works once.\n"
             "- **Site not found or timed out** · Check that both devices are on the intended network. "
-            "Use the Windows TCP check below to see if the connection works outside the browser."
+            "Use the Windows connection check below to see if the endpoint responds outside the browser."
         )
         if assigned and current != "127.0.0.1":
-            with st.expander("Windows TCP check"):
+            with st.expander("Windows connection check"):
                 st.write("Run this in PowerShell on the Windows device that cannot join.")
-                st.code(f"Test-NetConnection {current} -Port {port}", language="powershell", wrap_lines=True)
-                st.caption("Wait for TcpTestSucceeded. A missing ping reply alone is inconclusive. "
-                           "If the TCP result is False, ask campus IT whether devices can reach each other on this port.")
+                st.code(
+                    f'curl.exe --noproxy "*" --connect-timeout 5 --max-time 8 -o NUL -v https://{current}:{port}/',
+                    language="powershell", wrap_lines=True,
+                )
+                st.caption("A certificate error means the device reached HTTPS. If it times out before connecting, "
+                           "start a connection test and give campus IT the details below the result.")
         with st.expander("Change the room address or port", expanded=not assigned):
             st.caption("Use this computer’s Wi-Fi or Ethernet address and a port allowed on your network. "
                        "Moving disconnects guests and interrupts active calls and transfers. Room content stays on the host.")
@@ -156,6 +159,8 @@ def _friend_connection_check(guest) -> None:
         elif state == "expired":
             st.caption("The previous test link expired.")
             _connection_observations(check)
+        if check:
+            _connection_report(guest.url, check)
         label = "Test another connection" if state == "reached" else "Create connection test link"
         if st.button(label, icon=":material/link:"):
             try:
@@ -174,6 +179,20 @@ def _friend_connection_check(guest) -> None:
         st.caption("Waiting for confirmation from the guest device…")
     _connection_observations(check)
     st.caption(f"Test expires in {max(1, (check['seconds_left'] + 59) // 60)} min.")
+    _connection_report(guest.url, check)
+
+
+def _connection_report(origin: str, check: dict) -> None:
+    endpoint = urlsplit(origin)
+    with st.expander("Details for campus IT"):
+        st.caption("Include the participant’s Wi-Fi IPv4 address, Wi-Fi name, and time of their failed attempt.")
+        st.code("\n".join([
+            f"Destination: {endpoint.hostname} TCP {endpoint.port} (HTTPS)",
+            f"Five-minute host observation started (UTC): {check.get('started_at', 'Unavailable')}",
+            "TCP accepted from another address: " + ("Yes" if check["tcp_seen"] else "None observed"),
+            "TLS completed from another address: " + ("Yes" if check["tls_seen"] else "None observed"),
+            "Test link confirmed by another address: " + ("Yes" if check["state"] == "reached" else "No"),
+        ]), language=None, wrap_lines=True)
 
 
 def _connection_observations(check: dict) -> None:

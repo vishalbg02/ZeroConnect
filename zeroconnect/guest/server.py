@@ -104,6 +104,7 @@ class _ConnectionCheck:
         self.lock = threading.Lock()
         self.path = ""
         self.deadline = 0.0
+        self.started_at = ""
         self.state = "waiting"
         self.tcp_seen = self.tls_seen = False
 
@@ -111,6 +112,7 @@ class _ConnectionCheck:
         with self.lock:
             self.path = _CHECK_PATH + secrets.token_urlsafe(24)
             self.deadline = time.monotonic() + _CHECK_SECONDS
+            self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self.state = "waiting"
             self.tcp_seen = self.tls_seen = False
 
@@ -120,7 +122,7 @@ class _ConnectionCheck:
                 return None
             remaining = max(0, math.ceil(self.deadline - time.monotonic()))
             state = self.state if remaining or self.state == "reached" else "expired"
-            return {"url": origin + self.path, "state": state, "seconds_left": remaining,
+            return {"url": origin + self.path, "state": state, "seconds_left": remaining, "started_at": self.started_at,
                     "tcp_seen": self.tcp_seen, "tls_seen": self.tls_seen}
 
     def observe(self, source: str, *, tls: bool) -> None:

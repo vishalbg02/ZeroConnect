@@ -20,16 +20,20 @@ If both computers have a spare Ethernet adapter and campus rules allow it, conne
 
 ### Isolate a Windows browser timeout
 
-Use the address and port shown on the host dashboard. If the room uses a custom port, keep it in the link. Under **Friend can’t open the link? → Windows TCP check**, copy the command into PowerShell on the Windows device. For example, a host listening at `https://192.168.1.25:8768/` uses:
+Use the address and port shown on the host dashboard. If the room uses a custom port, keep it in the link. Under **Friend can’t open the link? → Windows connection check**, copy the command into PowerShell on the Windows device. For example, a host listening at `https://192.168.1.25:8768/` uses:
 
 ```powershell
-Test-NetConnection 192.168.1.25 -Port 8768
+curl.exe --noproxy "*" --connect-timeout 5 --max-time 8 -o NUL -v https://192.168.1.25:8768/
 ```
 
-Wait for the final `TcpTestSucceeded` line. A missing ICMP echo reply by itself says nothing about the specific HTTPS port.
+- **Timeout before a TCP connection** means the Windows device did not reach the workspace port. Repeat from another device on the same Wi-Fi to distinguish one device’s policy from a shared network problem.
+- **Certificate error after connecting** means the port is reachable. Verify the fingerprint using the host dashboard, or ask the administrator to provide a browser-trusted certificate when required.
 
-- **`TcpTestSucceeded : False`** means Windows could not open that TCP connection. If the host’s HTTPS page loads locally, ask campus IT to check client-to-client routing and policy for that address and port. Share the failed IP, port, and time, without the invite code.
-- **`TcpTestSucceeded : True`** means Windows reached the TCP port. Open the full HTTPS link directly to separate a browser or certificate issue from the network path.
+### Managed Wi-Fi and Sophos
+
+Sophos Wireless can isolate guests or assign devices on the same Wi-Fi name to different VLANs. Windows endpoint policies can also affect connectivity. An earlier Windows-to-Windows success shows that those devices could reach each other at that time. Use the current device pair and workspace port when reproducing the issue. [Sophos wireless settings](https://docs.sophos.com/central/customer/help/en-us/ManageYourProducts/Wireless/SSIDs/SSIDAdvanced/index.html)
+
+After running the browser test, copy **Details for campus IT**. Include the Windows device’s Wi-Fi IPv4 address, SSID, and time of the failed attempt. Ask IT to check wireless client isolation, VLAN rules, and whether the destination TCP port is permitted. Sophos Firewall can filter its packet capture by source, destination, and port. [Sophos Firewall diagnostics](https://docs.sophos.com/nsg/Sophos-firewall/23.0/help/en-us/webhelp/onlinehelp/AdministratorHelp/Diagnostics/PacketCapture/index.html)
 
 ## The host changed networks
 

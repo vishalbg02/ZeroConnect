@@ -1,6 +1,7 @@
 import http.client
 import socket
 import ssl
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -73,6 +74,7 @@ def test_https_check_requires_confirmation_and_excludes_host(room):
     assert status == 200 and b"Opened on the host" in page
     result = room.connection_check()
     assert result["state"] == "local" and 0 < result["seconds_left"] <= 300
+    assert datetime.fromisoformat(result["started_at"]).utcoffset() == timedelta(0)
     assert not result["tcp_seen"] and not result["tls_seen"]
     room.start_connection_check()
     assert request(room, path, method="POST")[0] == 404

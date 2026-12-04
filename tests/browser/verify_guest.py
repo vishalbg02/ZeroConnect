@@ -114,9 +114,11 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
             help_panel = host.get_by_test_id("stExpander").filter(has_text="Friend can’t open the link?")
             help_panel.get_by_text("Friend can’t open the link?", exact=True).click()
             if guest_host != "127.0.0.1":
-                windows_check = help_panel.get_by_test_id("stExpander").filter(has_text="Windows TCP check")
-                windows_check.get_by_text("Windows TCP check", exact=True).click()
-                expect(windows_check.locator("code")).to_have_text(f"Test-NetConnection {guest_host} -Port {guest_port}")
+                windows_check = help_panel.get_by_test_id("stExpander").filter(has_text="Windows connection check")
+                windows_check.get_by_text("Windows connection check", exact=True).click()
+                expect(windows_check.locator("code")).to_have_text(
+                    f'curl.exe --noproxy "*" --connect-timeout 5 --max-time 8 -o NUL -v {guest_address}'
+                )
             help_panel.get_by_role("button", name="Create connection test link").click()
             check_code = help_panel.get_by_test_id("stCode").locator("code").first
             expect(check_code).to_contain_text(guest_address + "connection-check/")
@@ -127,6 +129,13 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
             diagnostic.get_by_role("button", name="Confirm connection").click()
             expect(diagnostic.get_by_role("heading", name="Opened on the host")).to_be_visible()
             expect(help_panel.get_by_text("This computer confirmed the link.", exact=False)).to_be_visible(timeout=15000)
+            report = help_panel.get_by_test_id("stExpander").filter(has_text="Details for campus IT")
+            report.get_by_text("Details for campus IT", exact=True).click()
+            report_code = report.locator("code")
+            expect(report_code).to_contain_text(f"Destination: {guest_host} TCP {guest_port} (HTTPS)")
+            expect(report_code).to_contain_text("TCP accepted from another address: None observed")
+            expect(report_code).to_contain_text("Test link confirmed by another address: No")
+            assert "connection-check/" not in report_code.inner_text()
             diagnostic_context.close()
             help_panel.get_by_text("Friend can’t open the link?", exact=True).click()
             invite_link = create_invite(host, "study-group")
