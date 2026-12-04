@@ -2,7 +2,7 @@
 
 **One computer hosts a Shared Workspace. Everyone else scans an invite and joins in their browser.** Built for CHRIST University study groups, ZeroConnect brings chat, file exchange, calls and coursework into a workspace on your local network. Once the host is set up, the group can work with its internet connection disconnected.
 
-[Install](#install-and-run) · [Invite a classmate](#invite-a-classmate) · [Offline installation](#install-on-an-offline-host) · [Screenshots](#screenshots) · [Academic report](ACADEMIC_REPORT.md)
+[Install](#install-and-run) · [Invite a classmate](#invite-a-classmate) · [Offline installation](#install-on-an-offline-host) · [Screenshots](#screenshots) · [How it works](#architecture-and-security) · [Academic report](ACADEMIC_REPORT.md)
 
 ![Shared Workspace home on the host](screenshots/workspace-entry.png)
 
@@ -86,7 +86,13 @@ The call captures use simulated camera and microphone input in Chrome. The prese
 
 ## Architecture and security
 
-Streamlit hosts the local control panel. A background HTTPS listener on the selected IPv4 address serves participant pages, authenticates requests and handles file exchange. WebRTC carries call media directly between browsers. Python, Cryptography, SQLite, psutil, Pandas and Plotly provide transport, storage, adapter selection and analytics. The workspace uses local assets. [Architecture](docs/ARCHITECTURE.md)
+| Connection | What it does |
+| --- | --- |
+| Host dashboard at `http://127.0.0.1:8501` | Streamlit builds the control panel in Python. The host uses it to open a workspace, approve participants, change settings, and review activity. Streamlit reuses the same workspace runtime when the page refreshes. |
+| Participant link, usually `https://<host-LAN-IP>:8767` | A separate background HTTPS server serves the join page and workspace. Participants use their browsers to chat and exchange files. |
+| Browser calls | The workspace server helps browsers set up calls. WebRTC sends the media directly between browsers on the local network. Calls need trusted HTTPS, media permissions, and a direct route between participants. |
+
+Python’s standard library provides the HTTPS server and SQLite access. Cryptography generates local certificates, psutil lists network interfaces, and Pandas and Plotly turn real room events into charts. qrcode and Pillow draw invitations, and pypdf supports the document library. The participant interface and its assets are served by the host. [Full library list](ACADEMIC_REPORT.md#libraries-and-tools) · [Architecture](docs/ARCHITECTURE.md)
 
 The host can read workspace chat and files. Private offers restrict which participants can access a file. The QR, invite links and host call link are access credentials. Share an individual invite privately and keep the host call link on the host. Browser downloads, exported packs and saved rooms persist after closing the workspace. [Security model](docs/SECURITY.md)
 
