@@ -16,6 +16,12 @@ On the host, open **Friend can’t open the link? → Create connection test lin
 
 The same Wi-Fi name can serve separate networks or enforce client isolation. Offline collaboration requires a permitted route to the host. An approved lab LAN, local router or hotspot allowing local traffic can provide that route with internet disconnected.
 
+### Use a Windows hotspot with a Mac host
+
+Where network policy permits it, turn on **Settings → Network & internet → Mobile hotspot** on Windows and choose **Share over Wi-Fi**. Connect the Mac to the network shown there. Windows can stay connected to its upstream network while hosting the hotspot. [Microsoft’s hotspot setup](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/use-your-windows-device-as-a-mobile-hotspot)
+
+On the Mac, open **Use another network**, select the Mac’s new hotspot address, and select **Move workspace**. Send a fresh invite to the Windows browser. Local workspace traffic uses the hotspot link between the devices.
+
 ### Connect the Mac and Windows device directly
 
 If campus rules allow a direct cable between your own devices and both computers have Ethernet adapters, connect them to each other. Leave Wi-Fi connected if you still need it for campus resources. [Apple’s direct Ethernet guide](https://support.apple.com/en-am/guide/mac-help/mchlp1660/mac)
