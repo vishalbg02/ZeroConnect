@@ -83,6 +83,8 @@ def create_invite(host, label: str) -> str:
 def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> None:
     guest_host = os.environ.get("ZEROCONNECT_TEST_GUEST_HOST", "127.0.0.1")
     guest_address = f"https://{guest_host}:{guest_port}/"
+    _, _, move_port = free_ports()
+    move_address = f"https://127.0.0.1:{move_port}/"
     capture_dir = os.environ.get("ZEROCONNECT_TEST_GUEST_SCREENSHOTS")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", headless=True)
@@ -90,7 +92,7 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
             host_context = browser.new_context(viewport={"width": 1280, "height": 900})
             guest_context = browser.new_context(viewport={"width": 390, "height": 844})
             def local_only(route):
-                if route.request.url.startswith((f"http://127.0.0.1:{web_port}/", guest_address)):
+                if route.request.url.startswith((f"http://127.0.0.1:{web_port}/", guest_address, move_address)):
                     route.continue_()
                 else:
                     route.abort()
@@ -295,6 +297,23 @@ def verify(web_port: int, guest_port: int, restart_host: Callable[[], None]) -> 
             expect(host.get_by_text(re.compile(r"Completed · Guest Browser · Due 2027-01-08"))).to_be_visible()
             host.get_by_role("tab", name="Chat", exact=True).click()
             expect(host.get_by_text("Hello from the guest", exact=True)).to_be_visible()
+
+            network = host.get_by_test_id("stExpander").filter(has_text="Use another network")
+            network.get_by_text("Use another network", exact=True).click()
+            network.get_by_role("textbox", name="Local IPv4 address").fill("127.0.0.1")
+            network.get_by_role("spinbutton", name="Room HTTPS port").fill(str(move_port))
+            network.get_by_role("button", name="Move workspace").click()
+            expect(host.get_by_role("link", name="Open voice & video")).to_have_attribute(
+                "href", re.compile("^" + re.escape(move_address))
+            )
+            host.get_by_role("tab", name="People & invite", exact=True).click()
+            moved_link = create_invite(host, "after-move")
+            assert moved_link.startswith(move_address + "#invite=")
+            open_guest(guest, moved_link)
+            join_guest(guest, host, "Returning participant")
+            expect(guest.get_by_text("Hello from the guest", exact=True)).to_be_visible(timeout=10000)
+            guest.get_by_role("button", name="Notes & tasks", exact=True).click()
+            expect(guest.locator("#notes").get_by_text("Review the outline", exact=True)).to_be_visible()
             assert not errors, errors
         finally:
             browser.close()
@@ -340,7 +359,7 @@ def main() -> None:
                 raise
             finally:
                 stop_process()
-    print("Verified QR invites, approval, chat, public and private files, inbox, due dates, study pack, room analytics, saved room reopening, and mobile layout with external requests blocked.")
+    print("Verified QR invites, approval, chat, public and private files, inbox, due dates, study pack, room analytics, saved room reopening, network migration, and mobile layout with external requests blocked.")
 
 
 if __name__ == "__main__":

@@ -102,13 +102,28 @@ def _room_address(guest, current: str, assigned: bool) -> None:
         if detected and detected != current:
             if st.button("Move room to current network", type="primary", help=f"Use {detected} for the workspace."):
                 _move_room(guest, detected)
+    port = urlsplit(guest.url).port
+    if not current or not port:
+        st.rerun()
+    network = st.expander("Use another network", icon=":material/swap_horiz:", expanded=not assigned,
+                          key="workspace-move-network", on_change="rerun")
+    if network.open:
+        with network:
+            st.write("Connect both devices to your hotspot or plug in Ethernet, then choose that adapter here.")
+            st.caption("Moving keeps the room’s content and changes the invite link. Current calls and transfers can be interrupted.")
+            st.button("Refresh network list")
+            adapters = local_addresses()
+            initial = current if assigned else ""
+            with st.form(f"room-network-change-{current}-{port}", border=False):
+                address = _network_address(adapters, initial, "Local IPv4 address")
+                new_port = st.number_input("Room HTTPS port", min_value=1024, max_value=65535, value=port,
+                                           disabled=not hasattr(guest, "connection_check"))
+                if st.form_submit_button("Move workspace"):
+                    _move_room(guest, address, int(new_port))
     help_panel = st.expander("Friend can’t open the link?", icon=":material/wifi_find:",
                              key="guest-network-help", on_change="rerun")
     if not help_panel.open:
         return
-    port = urlsplit(guest.url).port
-    if not current or not port:
-        st.rerun()
     with help_panel:
         st.write("Use the complete HTTPS link, including its port, in the participant’s browser.")
         if assigned:
@@ -132,17 +147,6 @@ def _room_address(guest, current: str, assigned: bool) -> None:
                 )
                 st.caption("A certificate error means the device reached HTTPS. If it times out before connecting, "
                            "start a connection test and give campus IT the details below the result.")
-        with st.expander("Change the room address or port", expanded=not assigned):
-            st.caption("Use this computer’s Wi-Fi or Ethernet address and a port allowed on your network. "
-                       "Moving disconnects guests and interrupts active calls and transfers. Room content stays on the host.")
-            st.caption("After a move, send fresh invites. Remove a guest’s old entry under People if their name is already in use. "
-                       "Private files addressed to their old entry must be shared with them again.")
-            with st.form(f"room-network-change-{current}-{port}", border=False):
-                address = _network_address(local_addresses(), current, "Local IPv4 address")
-                new_port = st.number_input("Room HTTPS port", min_value=1024, max_value=65535, value=port,
-                                           disabled=not hasattr(guest, "connection_check"))
-                if st.form_submit_button("Apply address and port"):
-                    _move_room(guest, address, int(new_port))
 
 
 @st.fragment(run_every="3s")

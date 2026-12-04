@@ -16,7 +16,13 @@ On the host, open **Friend can’t open the link? → Create connection test lin
 
 The same Wi-Fi name can serve separate networks or enforce client isolation. Offline collaboration requires a permitted route to the host. An approved lab LAN, local router or hotspot allowing local traffic can provide that route with internet disconnected.
 
-If both computers have a spare Ethernet adapter and campus rules allow it, connect the adapters with an Ethernet cable. Once both adapters show an IPv4 address on the same subnet, select the host Ethernet adapter under **Change the room address or port**. The computers can keep their campus Wi-Fi up while the browser workspace uses the separate cable.
+### Connect the Mac and Windows device directly
+
+If campus rules allow a direct cable between your own devices and both computers have Ethernet adapters, connect them to each other. Leave Wi-Fi connected if you still need it for campus resources. [Apple’s direct Ethernet guide](https://support.apple.com/en-am/guide/mac-help/mchlp1660/mac)
+
+1. Check the IPv4 address on each Ethernet adapter. If both adapters have an address beginning with `169.254.`, use those addresses. If neither adapter gets an address, set the **Ethernet adapters** to two unused addresses on the same private subnet, for example `192.168.77.1` on the Mac and `192.168.77.2` on Windows, each with mask `255.255.255.0` and no default gateway or DNS. Choose a subnet that your Wi-Fi and VPN do not use. [Mac TCP/IP settings](https://support.apple.com/en-ie/guide/mac-help/mh141292/27/mac/27) · [Windows TCP/IP settings](https://support.microsoft.com/en-gb/windows/experience/connectivity-networking/essential-network-settings-and-tasks-in-windows)
+2. On the host, open **Use another network**, choose the Ethernet address, and select **Move workspace**. If you just connected the cable, select **Refresh network list**. Enter the address manually if no adapter picker is shown.
+3. Send the connection test from **Friend can’t open the link?**. Once Windows reaches it, issue a fresh invite and approve the participant. The guest continues to use their browser.
 
 ### Isolate a Windows browser timeout
 
@@ -37,7 +43,7 @@ After running the browser test, copy **Details for campus IT**. Include the Wind
 
 ## The host changed networks
 
-When the original address disappears, the host dashboard hides the unusable QR and invite. Choose **Move room to current network** if the suggested address belongs to the intended network. To set another address or permitted port, open **Friend can’t open the link? → Change the room address or port**. The workspace retains its contents. Moving can interrupt calls and transfers and changes the browser origin. Share current invites, remove an old membership if its name is in use, and re-share private offers with the returning participant's new entry.
+When the original address disappears, the host dashboard hides the unusable QR and invite. Choose **Move room to current network** if the suggested address belongs to the intended network. To set another address or permitted port, open **Use another network**. The workspace retains its contents. Moving can interrupt calls and transfers and changes the browser origin. Share current invites, remove an old membership if its name is in use, and re-share private offers with the returning participant's new entry.
 
 ## The host cannot start the workspace
 
